@@ -1,0 +1,6 @@
+{
+  "name": "Happiiz Bulk",
+  "description": "Buy Together. Save Together. Society-based bulk grocery group-buying platform powered by Firebase.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

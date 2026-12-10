@@ -1,0 +1,949 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Customer profile storing identity, society affiliation, and delivery flat details.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Customer full name."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "Verified customer email address."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional profile avatar URL."
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 20,
+          "pattern": "^[0-9+\\-\\s]*$",
+          "description": "Customer mobile number for delivery coordination."
+        },
+        "tower": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Separate tower or block name inside the residential society."
+        },
+        "flatNumber": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Flat number inside the residential society."
+        },
+        "societyId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Selected residential society document ID."
+        },
+        "societyName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Cached name of selected society."
+        },
+        "accountStatus": {
+          "type": "string",
+          "enum": ["ACTIVE", "HIDDEN", "BLOCKED"],
+          "description": "Admin-managed customer account visibility and access state."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of account creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest profile update."
+        }
+      },
+      "required": ["uid", "displayName", "email", "phone", "flatNumber", "societyId", "societyName", "createdAt", "updatedAt"]
+    },
+    "Society": {
+      "title": "Society",
+      "description": "Residential apartment community enrolled in Happiiz Bulk group buying.",
+      "type": "object",
+      "properties": {
+        "societyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "societyCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 20,
+          "pattern": "^HSC[0-9]{3,}$",
+          "description": "Auto-generated sequential society code (e.g. HSC001)."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "area": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "city": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "district": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "state": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "pincode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 10,
+          "pattern": "^[0-9]{6}$"
+        },
+        "totalTowers": {
+          "type": "number"
+        },
+        "totalUnits": {
+          "type": "number"
+        },
+        "deliverySchedule": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "mapLocationUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Google Maps share link or coordinates for navigating to the society."
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "societyId", "societyCode", "name", "area", "city", "district", "state",
+        "pincode", "totalTowers", "totalUnits", "deliverySchedule", "mapLocationUrl",
+        "active", "createdAt", "updatedAt"
+      ]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Master grocery SKU available for bulk society campaigns.",
+      "type": "object",
+      "properties": {
+        "productId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "imageUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 150000
+        },
+        "imageUrls": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 150000
+          },
+          "description": "Up to 5 uploaded product photos; index 0 matches imageUrl."
+        },
+        "barcode": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Optional product barcode / EAN / UPC."
+        },
+        "shortDescription": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 200
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "category": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "dietaryType": {
+          "type": "string",
+          "enum": ["VEG", "NON_VEG"]
+        },
+        "unitType": {
+          "type": "string",
+          "enum": ["g", "kg", "ml", "L", "Qty", "Pack"]
+        },
+        "packQuantity": {
+          "type": "number"
+        },
+        "mrp": {
+          "type": "number"
+        },
+        "bulkPrice": {
+          "type": "number"
+        },
+        "minGroupTarget": {
+          "type": "number"
+        },
+        "maxOrderQty": {
+          "type": "number"
+        },
+        "availableStock": {
+          "type": "number"
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "productId", "name", "imageUrl", "shortDescription", "description", "category",
+        "dietaryType", "unitType", "packQuantity", "mrp", "bulkPrice",
+        "minGroupTarget", "maxOrderQty", "availableStock", "unit", "active",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "GroupOrder": {
+      "title": "GroupOrder",
+      "description": "Society-scoped active group-buying campaign tracking live collective order counts.",
+      "type": "object",
+      "properties": {
+        "groupOrderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "societyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "societyName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "productId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "productName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "productImage": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 150000
+        },
+        "shortDescription": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "dietaryType": {
+          "type": "string",
+          "enum": ["VEG", "NON_VEG"]
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "mrp": {
+          "type": "number"
+        },
+        "bulkPrice": {
+          "type": "number"
+        },
+        "targetOrders": {
+          "type": "number"
+        },
+        "currentOrders": {
+          "type": "number"
+        },
+        "remainingOrders": {
+          "type": "number"
+        },
+        "maxOrderQty": {
+          "type": "number"
+        },
+        "maxCapacity": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ACTIVE", "TARGET_REACHED", "FULFILLED", "CANCELLED"]
+        },
+        "deliveryDateLabel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "lastOrderId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "workOrderId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["groupOrderId", "societyId", "societyName", "productId", "productName", "productImage", "category", "unit", "mrp", "bulkPrice", "targetOrders", "currentOrders", "remainingOrders", "maxOrderQty", "maxCapacity", "status", "deliveryDateLabel", "lastOrderId", "workOrderId", "createdAt", "updatedAt"]
+    },
+    "CustomerOrder": {
+      "title": "CustomerOrder",
+      "description": "Individual customer booking inside a society group-buying campaign.",
+      "type": "object",
+      "properties": {
+        "orderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "customerPhone": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 20,
+          "pattern": "^[0-9+\\-\\s]+$"
+        },
+        "flatNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "societyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "societyName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "groupOrderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "productId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "productName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "productImage": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 150000
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "unitPrice": {
+          "type": "number"
+        },
+        "mrpUnitPrice": {
+          "type": "number"
+        },
+        "totalAmount": {
+          "type": "number"
+        },
+        "savingsAmount": {
+          "type": "number"
+        },
+        "couponCode": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "discountAmount": {
+          "type": "number"
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["COD"]
+        },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["PENDING", "COLLECTED", "VOIDED"]
+        },
+        "codCollectionStatus": {
+          "type": "string",
+          "enum": ["AWAITING_DELIVERY", "COLLECTED", "CANCELLED"]
+        },
+        "orderStatus": {
+          "type": "string",
+          "enum": ["CONFIRMED", "PACKED", "OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"]
+        },
+        "transactionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "orderId", "idempotencyKey", "userId", "customerName", "customerPhone", "flatNumber",
+        "societyId", "societyName", "groupOrderId", "productId", "productName", "productImage",
+        "unit", "quantity", "unitPrice", "mrpUnitPrice", "totalAmount", "savingsAmount",
+        "paymentMethod", "paymentStatus", "codCollectionStatus", "orderStatus", "transactionId",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "WorkOrder": {
+      "title": "WorkOrder",
+      "description": "Server-validated Purchase Work Order automatically generated when a group campaign hits target.",
+      "type": "object",
+      "properties": {
+        "workOrderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupOrderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "societyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "societyName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "productId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "productName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "totalQuantity": {
+          "type": "number"
+        },
+        "bulkUnitPrice": {
+          "type": "number"
+        },
+        "estimatedTotalValue": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PENDING", "APPROVED", "DISPATCHED", "COMPLETED"]
+        },
+        "vendorDispatchLocked": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["workOrderId", "groupOrderId", "societyId", "societyName", "productId", "productName", "unit", "totalQuantity", "bulkUnitPrice", "estimatedTotalValue", "status", "vendorDispatchLocked", "createdAt", "updatedAt"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "COD payment and collection ledger entry tied atomically to a customer order.",
+      "type": "object",
+      "properties": {
+        "transactionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "societyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "totalAmount": {
+          "type": "number"
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["COD"]
+        },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["PENDING", "COLLECTED", "VOIDED"]
+        },
+        "codCollectionStatus": {
+          "type": "string",
+          "enum": ["AWAITING_DELIVERY", "COLLECTED", "CANCELLED"]
+        },
+        "collectedBy": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["transactionId", "orderId", "userId", "societyId", "totalAmount", "paymentMethod", "paymentStatus", "codCollectionStatus", "collectedBy", "createdAt", "updatedAt"]
+    },
+    "DeliveryRecord": {
+      "title": "DeliveryRecord",
+      "description": "Society drop-off and flat-level delivery tracking record.",
+      "type": "object",
+      "properties": {
+        "deliveryId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupOrderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "societyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "flatNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "scheduledSlot": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "deliveryStatus": {
+          "type": "string",
+          "enum": ["SCHEDULED", "DISPATCHED", "DELIVERED", "CANCELLED"]
+        },
+        "codCollected": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["deliveryId", "orderId", "groupOrderId", "userId", "societyId", "flatNumber", "scheduledSlot", "deliveryStatus", "codCollected", "createdAt", "updatedAt"]
+    },
+    "AppSetting": {
+      "title": "AppSetting",
+      "description": "Platform-wide configuration such as COD rules, delivery fees, and support details.",
+      "type": "object",
+      "properties": {
+        "settingId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "brandName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "tagline": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "codEnabled": {
+          "type": "boolean"
+        },
+        "freeDeliveryThreshold": {
+          "type": "number"
+        },
+        "cancellationCutoffNote": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "supportPhone": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "whatsappNumber": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "supportEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "officeAddress": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "privacyPolicy": {
+          "type": "string",
+          "maxLength": 15000
+        },
+        "termsAndConditions": {
+          "type": "string",
+          "maxLength": 15000
+        },
+        "phase": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["settingId", "brandName", "codEnabled", "freeDeliveryThreshold", "cancellationCutoffNote", "supportPhone", "phase", "updatedAt"]
+    },
+    "Admin": {
+      "title": "Admin",
+      "description": "Trusted server-side admin registry & profile document keyed by Firebase Auth UID, strictly isolated from Customer /users.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "role": {
+          "type": "string",
+          "enum": ["SUPER_ADMIN", "OPS_ADMIN"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "Coupon": {
+      "title": "Coupon",
+      "description": "Promotional discount coupon managed by Operations Admin for society bulk orders.",
+      "type": "object",
+      "properties": {
+        "couponId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "discountType": {
+          "type": "string",
+          "enum": ["PERCENT", "FLAT"]
+        },
+        "discountValue": {
+          "type": "number"
+        },
+        "minOrderAmount": {
+          "type": "number"
+        },
+        "maxDiscount": {
+          "type": "number"
+        },
+        "usageCount": {
+          "type": "number"
+        },
+        "usageLimit": {
+          "type": "number"
+        },
+        "societyId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "expiryDate": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "couponId", "code", "description", "discountType", "discountValue",
+        "minOrderAmount", "maxDiscount", "usageCount", "usageLimit",
+        "societyId", "active", "expiryDate", "createdAt", "updatedAt"
+      ]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Admin-managed grocery product category displayed in Add Product dropdown and Storefront filters.",
+      "type": "object",
+      "properties": {
+        "categoryId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["categoryId", "name", "active", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Private customer profiles with society affiliation and delivery flat details."
+    },
+    "/societies/{societyId}": {
+      "schema": { "$ref": "#/entities/Society" },
+      "description": "Active residential societies participating in Happiiz Bulk."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Master grocery SKU catalog with verified MRP and bulk pricing."
+    },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Admin-managed custom grocery categories."
+    },
+    "/groupOrders/{groupOrderId}": {
+      "schema": { "$ref": "#/entities/GroupOrder" },
+      "description": "Society-specific bulk group-buying campaigns with atomic progress counters."
+    },
+    "/customerOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/CustomerOrder" },
+      "description": "Idempotent customer bookings tied to a society group campaign."
+    },
+    "/workOrders/{workOrderId}": {
+      "schema": { "$ref": "#/entities/WorkOrder" },
+      "description": "Admin/Server-only Purchase Work Orders generated on campaign target completion."
+    },
+    "/transactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/Transaction" },
+      "description": "Cash on Delivery (COD) ledger tracking payment and collection states."
+    },
+    "/deliveryRecords/{deliveryId}": {
+      "schema": { "$ref": "#/entities/DeliveryRecord" },
+      "description": "Society delivery schedule and completion records per order."
+    },
+    "/appSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/AppSetting" },
+      "description": "Platform operational configuration."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/Admin" },
+      "description": "Authoritative admin allowlist documents."
+    },
+    "/coupons/{couponId}": {
+      "schema": { "$ref": "#/entities/Coupon" },
+      "description": "Admin-managed promotional coupon codes for bulk society checkouts."
+    }
+  }
+}
