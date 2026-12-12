@@ -135,6 +135,8 @@ export interface Product {
   availableStock: number;
   deliveryCharge?: number;
   unit: string;
+  societyId?: string;
+  societyName?: string;
   active: boolean;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;

@@ -1134,9 +1134,11 @@ export async function createSocietyAdmin(
     updatedAt: null,
   };
 
-  // Launch active group-buying campaigns for existing active products if requested
+  // Launch active group-buying campaigns only for unassigned legacy active products if requested
   if (input.active && autoLaunchProducts.length > 0) {
-    for (const prod of autoLaunchProducts.filter((p) => p.active)) {
+    for (const prod of autoLaunchProducts.filter(
+      (p) => p.active && (!p.societyId || p.societyId === societyId)
+    )) {
       try {
         await launchGroupCampaignAdmin(createdSociety, prod);
       } catch (err) {
@@ -1431,12 +1433,15 @@ export interface CreateProductInput {
   minGroupTarget: number;
   maxOrderQty?: number;
   availableStock: number;
+  deliveryCharge?: number;
+  societyId: string;
+  societyName?: string;
   active: boolean;
 }
 
 export async function createProductAdmin(
   input: CreateProductInput,
-  launchForSocieties: Society[] = []
+  availableSocieties: Society[] = []
 ): Promise<Product> {
   const cleanName = sanitizeString(input.name, SCHEMA_LIMITS.PRODUCT_NAME_MAX);
   const rawImages =
@@ -1457,6 +1462,14 @@ export async function createProductAdmin(
     input.description?.trim() ? input.description : cleanShortDesc,
     SCHEMA_LIMITS.DESCRIPTION_MAX
   );
+  const cleanSocietyId = sanitizeString(input.societyId || '', SCHEMA_LIMITS.ID_MAX);
+  const targetSociety = availableSocieties.find(
+    (s) => s.societyId === cleanSocietyId
+  );
+  const cleanSocietyName = sanitizeString(
+    targetSociety?.name || input.societyName || '',
+    SCHEMA_LIMITS.SOCIETY_NAME_MAX
+  );
   const packQuantity = Number(input.packQuantity);
   const unitType = input.unitType;
   const dietaryType: DietaryType = input.dietaryType === 'NON_VEG' ? 'NON_VEG' : 'VEG';
@@ -1467,6 +1480,9 @@ export async function createProductAdmin(
   const availableStock = Math.floor(Number(input.availableStock));
 
   if (cleanName.length < 2) throw new Error('Product name must be at least 2 characters.');
+  if (!cleanSocietyId) {
+    throw new Error('Please select which society this product is listed for.');
+  }
   if (cleanCategory.length < 2) throw new Error('Please select or create a valid category.');
   if (cleanShortDesc.length < 2) {
     throw new Error('Short description is required (at least 2 characters).');
@@ -1494,29 +1510,43 @@ export async function createProductAdmin(
   const productId = makeSlugId('prod', cleanName);
   const path = `products/${productId}`;
 
+  const cleanDeliveryCharge =
+    typeof input.deliveryCharge === 'number' &&
+    Number.isFinite(input.deliveryCharge) &&
+    input.deliveryCharge >= 0
+      ? Math.min(10000, Math.round(input.deliveryCharge * 100) / 100)
+      : undefined;
+
+  const productDocData: Record<string, unknown> = {
+    productId,
+    name: cleanName,
+    imageUrl: cleanImage,
+    imageUrls: cleanImages,
+    barcode: cleanBarcode,
+    shortDescription: cleanShortDesc,
+    description: cleanDesc,
+    category: cleanCategory,
+    dietaryType,
+    unitType,
+    packQuantity,
+    mrp,
+    bulkPrice,
+    minGroupTarget,
+    maxOrderQty,
+    availableStock,
+    unit: formattedUnit,
+    societyId: cleanSocietyId,
+    societyName: cleanSocietyName,
+    active: Boolean(input.active),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (cleanDeliveryCharge !== undefined) {
+    productDocData.deliveryCharge = cleanDeliveryCharge;
+  }
+
   try {
-    await setDoc(doc(db, 'products', productId), {
-      productId,
-      name: cleanName,
-      imageUrl: cleanImage,
-      imageUrls: cleanImages,
-      barcode: cleanBarcode,
-      shortDescription: cleanShortDesc,
-      description: cleanDesc,
-      category: cleanCategory,
-      dietaryType,
-      unitType,
-      packQuantity,
-      mrp,
-      bulkPrice,
-      minGroupTarget,
-      maxOrderQty,
-      availableStock,
-      unit: formattedUnit,
-      active: Boolean(input.active),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    await setDoc(doc(db, 'products', productId), productDocData);
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -1538,19 +1568,23 @@ export async function createProductAdmin(
     minGroupTarget,
     maxOrderQty,
     availableStock,
+    ...(cleanDeliveryCharge !== undefined
+      ? { deliveryCharge: cleanDeliveryCharge }
+      : {}),
     unit: formattedUnit,
+    societyId: cleanSocietyId,
+    societyName: cleanSocietyName,
     active: Boolean(input.active),
     createdAt: null,
     updatedAt: null,
   };
 
-  if (input.active && launchForSocieties.length > 0) {
-    for (const soc of launchForSocieties.filter((s) => s.active)) {
-      try {
-        await launchGroupCampaignAdmin(soc, createdProduct);
-      } catch (err) {
-        console.warn(`Could not launch campaign for ${soc.societyId}:`, err);
-      }
+  // Launch the active group-buying campaign strictly for the selected target society only
+  if (input.active && targetSociety) {
+    try {
+      await launchGroupCampaignAdmin(targetSociety, createdProduct);
+    } catch (err) {
+      console.warn(`Could not launch campaign for ${targetSociety.societyId}:`, err);
     }
   }
 
@@ -1559,7 +1593,9 @@ export async function createProductAdmin(
 
 export async function updateProductFullAdmin(
   productId: string,
-  updates: CreateProductInput
+  updates: CreateProductInput,
+  availableSocieties: Society[] = [],
+  existingCampaigns: GroupOrder[] = []
 ): Promise<void> {
   const cleanName = sanitizeString(updates.name, SCHEMA_LIMITS.PRODUCT_NAME_MAX);
   const rawImages =
@@ -1579,6 +1615,14 @@ export async function updateProductFullAdmin(
   const cleanDesc = sanitizeString(
     updates.description?.trim() ? updates.description : cleanShortDesc,
     SCHEMA_LIMITS.DESCRIPTION_MAX
+  );
+  const cleanSocietyId = sanitizeString(updates.societyId || '', SCHEMA_LIMITS.ID_MAX);
+  const targetSociety = availableSocieties.find(
+    (s) => s.societyId === cleanSocietyId
+  );
+  const cleanSocietyName = sanitizeString(
+    targetSociety?.name || updates.societyName || '',
+    SCHEMA_LIMITS.SOCIETY_NAME_MAX
   );
   const packQuantity = Number(updates.packQuantity);
   const unitType = updates.unitType;
@@ -1630,11 +1674,183 @@ export async function updateProductFullAdmin(
       maxOrderQty,
       availableStock: Math.max(0, availableStock),
       unit: formattedUnit,
+      societyId: cleanSocietyId,
+      societyName: cleanSocietyName,
       active: Boolean(updates.active),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  // Keep groupOrders synchronized strictly with the product's assigned society
+  if (cleanSocietyId && (availableSocieties.length > 0 || existingCampaigns.length > 0)) {
+    const productCampaigns = existingCampaigns.filter(
+      (c) => c.productId === productId
+    );
+
+    // 1. Cancel any campaigns belonging to other societies so this product never appears there
+    for (const otherCamp of productCampaigns) {
+      if (otherCamp.societyId !== cleanSocietyId && otherCamp.status !== 'CANCELLED') {
+        try {
+          await updateDoc(doc(db, 'groupOrders', otherCamp.groupOrderId), {
+            status: 'CANCELLED',
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          console.warn(
+            `Could not cancel old society campaign ${otherCamp.groupOrderId}:`,
+            err
+          );
+        }
+      }
+    }
+
+    // 2. Sync or launch campaign for the assigned society
+    const targetCamp = productCampaigns.find(
+      (c) => c.societyId === cleanSocietyId
+    );
+    if (targetCamp) {
+      const nextTarget = Math.max(5, minGroupTarget);
+      const nextMaxCapacity = Math.max(
+        targetCamp.maxCapacity,
+        nextTarget + 25,
+        targetCamp.currentOrders
+      );
+      const nextRemaining = Math.max(0, nextTarget - targetCamp.currentOrders);
+      const nextStatus =
+        updates.active && targetCamp.status === 'CANCELLED'
+          ? nextRemaining === 0
+            ? 'TARGET_REACHED'
+            : 'ACTIVE'
+          : targetCamp.status;
+
+      try {
+        await updateDoc(doc(db, 'groupOrders', targetCamp.groupOrderId), {
+          societyName: cleanSocietyName || targetCamp.societyName,
+          productName: cleanName,
+          productImage: cleanImage,
+          shortDescription: cleanShortDesc,
+          dietaryType,
+          category: cleanCategory,
+          unit: formattedUnit,
+          mrp,
+          bulkPrice,
+          targetOrders: nextTarget,
+          remainingOrders: nextRemaining,
+          maxCapacity: nextMaxCapacity,
+          status: nextStatus,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        console.warn(
+          `Could not sync campaign ${targetCamp.groupOrderId}:`,
+          err
+        );
+      }
+    } else if (targetSociety && updates.active) {
+      try {
+        await launchGroupCampaignAdmin(targetSociety, {
+          productId,
+          name: cleanName,
+          imageUrl: cleanImage,
+          imageUrls: cleanImages,
+          barcode: cleanBarcode,
+          shortDescription: cleanShortDesc,
+          description: cleanDesc,
+          category: cleanCategory,
+          dietaryType,
+          unitType,
+          packQuantity,
+          mrp,
+          bulkPrice,
+          minGroupTarget,
+          maxOrderQty,
+          availableStock: Math.max(0, availableStock),
+          unit: formattedUnit,
+          societyId: cleanSocietyId,
+          societyName: cleanSocietyName,
+          active: true,
+          createdAt: null,
+          updatedAt: null,
+        });
+      } catch (err) {
+        console.warn(
+          `Could not launch campaign for ${targetSociety.societyId}:`,
+          err
+        );
+      }
+    }
+  }
+}
+
+export async function quickUpdateProductPricingAdmin(
+  productId: string,
+  updates: {
+    mrp: number;
+    bulkPrice: number;
+    availableStock: number;
+    minGroupTarget: number;
+  },
+  existingCampaigns: GroupOrder[] = []
+): Promise<void> {
+  const mrp = Math.round(Number(updates.mrp) * 100) / 100;
+  const bulkPrice = Math.round(Number(updates.bulkPrice) * 100) / 100;
+  const availableStock = Math.floor(Number(updates.availableStock));
+  const minGroupTarget = Math.floor(Number(updates.minGroupTarget));
+
+  if (!Number.isFinite(mrp) || mrp <= 0 || mrp > 100000) {
+    throw new Error('Market price (MRP) must be between ₹1 and ₹1,00,000.');
+  }
+  if (!Number.isFinite(bulkPrice) || bulkPrice <= 0 || bulkPrice > mrp) {
+    throw new Error(`Bulk price must be between ₹1 and MRP (₹${mrp}).`);
+  }
+  if (!Number.isInteger(availableStock) || availableStock < 0 || availableStock > 100000) {
+    throw new Error('Available stock must be between 0 and 1,00,000.');
+  }
+  if (!Number.isInteger(minGroupTarget) || minGroupTarget < 5 || minGroupTarget > 10000) {
+    throw new Error('Min group target must be between 5 and 10,000.');
+  }
+
+  const path = `products/${productId}`;
+  try {
+    await updateDoc(doc(db, 'products', productId), {
+      mrp,
+      bulkPrice,
+      availableStock,
+      minGroupTarget,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  // Sync live pricing & target on this product's active/running group campaigns
+  const relatedCampaigns = existingCampaigns.filter(
+    (c) => c.productId === productId && c.status !== 'CANCELLED'
+  );
+  for (const camp of relatedCampaigns) {
+    const nextMaxCapacity = Math.max(
+      camp.maxCapacity,
+      minGroupTarget + 25,
+      camp.currentOrders
+    );
+    const nextRemaining = Math.max(0, minGroupTarget - camp.currentOrders);
+    try {
+      await updateDoc(doc(db, 'groupOrders', camp.groupOrderId), {
+        mrp,
+        bulkPrice,
+        targetOrders: minGroupTarget,
+        remainingOrders: nextRemaining,
+        maxCapacity: nextMaxCapacity,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      console.warn(
+        `Could not sync quick pricing for campaign ${camp.groupOrderId}:`,
+        err
+      );
+    }
   }
 }
 

@@ -1063,6 +1063,7 @@ export function OperationsView({
               products={products}
               societies={societies}
               categories={categories}
+              campaigns={campaigns}
               onNotify={onNotify}
             />
           )}

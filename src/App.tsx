@@ -531,22 +531,23 @@ function HappiizBulkShell() {
   const displayCampaigns = useMemo(() => {
     if (isPreviewCatalog) return FALLBACK_CAMPAIGNS;
     const activeSocietyIds = new Set(societies.map((s) => s.societyId));
-    const activeProductIds = new Set(products.map((p) => p.productId));
-    return campaigns.filter(
-      (c) =>
-        activeSocietyIds.has(c.societyId) && activeProductIds.has(c.productId)
-    );
+    const activeProductMap = new Map(products.map((p) => [p.productId, p]));
+    return campaigns.filter((c) => {
+      if (!activeSocietyIds.has(c.societyId)) return false;
+      const prod = activeProductMap.get(c.productId);
+      if (!prod) return false;
+      // Enforce strict society ownership when a product is assigned to a specific society
+      if (prod.societyId && prod.societyId !== c.societyId) return false;
+      return true;
+    });
   }, [isPreviewCatalog, societies, products, campaigns]);
 
   const effectiveSocietyId = useMemo(() => {
-    if (
-      profile?.societyId &&
-      displaySocieties.some((s) => s.societyId === profile.societyId)
-    ) {
-      return profile.societyId;
+    if (isActiveCustomerSession) {
+      return profile?.societyId || '';
     }
     return displaySocieties[0]?.societyId || '';
-  }, [profile?.societyId, displaySocieties]);
+  }, [isActiveCustomerSession, profile?.societyId, displaySocieties]);
 
   const selectedSociety = useMemo(
     () => displaySocieties.find((s) => s.societyId === effectiveSocietyId) || null,
@@ -621,9 +622,14 @@ function HappiizBulkShell() {
     for (const cat of categories) {
       if (cat.active) pushUnique(cat.name);
     }
-    for (const camp of displayCampaigns) pushUnique(camp.category);
+    const relevantCampaigns = isActiveCustomerSession
+      ? profile?.societyId
+        ? displayCampaigns.filter((c) => c.societyId === profile.societyId)
+        : []
+      : displayCampaigns;
+    for (const camp of relevantCampaigns) pushUnique(camp.category);
     return list;
-  }, [categories, displayCampaigns]);
+  }, [categories, displayCampaigns, isActiveCustomerSession, profile?.societyId]);
 
   // =========================================================================
   // STRICT PORTAL 1: DEDICATED ISOLATED ADMIN SHELL (ZERO CUSTOMER UI/DATA)
@@ -1221,11 +1227,12 @@ function HappiizBulkShell() {
               selectedSociety.deliveryCharge > 0
                 ? selectedSociety.deliveryCharge
                 : 0;
-            const liveDealsCount = displayCampaigns.filter(
-              (c) =>
-                c.status === 'ACTIVE' &&
-                (!hasSoc || !selectedSociety || c.societyId === selectedSociety.societyId)
-            ).length;
+            const liveDealsCount = profile?.societyId
+              ? displayCampaigns.filter(
+                  (c) =>
+                    c.status === 'ACTIVE' && c.societyId === profile.societyId
+                ).length
+              : 0;
 
             return (
               <div className="w-full max-w-2xl mt-2 rounded-2xl bg-[#052E24] text-white border border-emerald-800/80 shadow-2xl overflow-hidden">

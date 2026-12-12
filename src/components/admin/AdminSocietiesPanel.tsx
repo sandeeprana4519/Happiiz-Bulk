@@ -721,17 +721,20 @@ export function AdminSocietiesPanel({
                   Society is active and visible to residents
                 </label>
 
-                {!editingSociety && products.length > 0 && (
-                  <label className="flex items-center gap-2.5 text-xs font-medium text-zinc-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={autoLaunchCampaigns}
-                      onChange={(e) => setAutoLaunchCampaigns(e.target.checked)}
-                      className="w-4 h-4 accent-emerald-700 rounded"
-                    />
-                    Auto-launch active group-buying campaigns for all {products.filter((p) => p.active).length} active products
-                  </label>
-                )}
+                {!editingSociety &&
+                  products.filter((p) => p.active && !p.societyId).length > 0 && (
+                    <label className="flex items-center gap-2.5 text-xs font-medium text-zinc-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={autoLaunchCampaigns}
+                        onChange={(e) => setAutoLaunchCampaigns(e.target.checked)}
+                        className="w-4 h-4 accent-emerald-700 rounded"
+                      />
+                      Auto-launch active group-buying campaigns for{' '}
+                      {products.filter((p) => p.active && !p.societyId).length}{' '}
+                      unassigned active products
+                    </label>
+                  )}
               </div>
 
               {formError && (

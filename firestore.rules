@@ -165,7 +165,8 @@ service cloud.firestore {
           'productId', 'name', 'imageUrl', 'imageUrls', 'barcode',
           'shortDescription', 'description', 'category', 'dietaryType',
           'unitType', 'packQuantity', 'mrp', 'bulkPrice', 'minGroupTarget',
-          'maxOrderQty', 'availableStock', 'deliveryCharge', 'unit', 'active', 'createdAt', 'updatedAt'
+          'maxOrderQty', 'availableStock', 'deliveryCharge', 'unit',
+          'societyId', 'societyName', 'active', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.productId) &&
         data.productId == productId &&
@@ -186,6 +187,8 @@ service cloud.firestore {
         data.availableStock is int && data.availableStock >= 0 && data.availableStock <= 100000 &&
         (!('deliveryCharge' in data) || (data.deliveryCharge is number && data.deliveryCharge >= 0 && data.deliveryCharge <= 10000)) &&
         isNonEmptyString(data.unit, 1, 60) &&
+        (!('societyId' in data) || isValidOptionalId(data.societyId)) &&
+        (!('societyName' in data) || isBoundedString(data.societyName, 160)) &&
         data.active is bool &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -528,14 +531,16 @@ service cloud.firestore {
         isValidId(productId) &&
         isValidProduct(incoming(), productId) &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        (!('societyId' in incoming()) || incoming().societyId == '' || exists(/databases/$(database)/documents/societies/$(incoming().societyId)));
 
       allow update: if isAdmin() &&
         isValidId(productId) &&
         isValidProduct(incoming(), productId) &&
         incoming().productId == existing().productId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        (!('societyId' in incoming()) || incoming().societyId == '' || exists(/databases/$(database)/documents/societies/$(incoming().societyId)));
 
       allow delete: if isAdmin() && isValidId(productId);
     }

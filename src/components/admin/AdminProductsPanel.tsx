@@ -2,7 +2,9 @@ import { useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Barcode,
+  Building2,
   Check,
+  Copy,
   Eye,
   EyeOff,
   ImagePlus,
@@ -10,6 +12,7 @@ import {
   Package,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
   Star,
   Trash2,
@@ -22,6 +25,7 @@ import {
   deleteProductAdmin,
   formatProductUnit,
   parseLegacyUnit,
+  quickUpdateProductPricingAdmin,
   updateProductFullAdmin,
   type CreateProductInput,
 } from '../../services/bulkService';
@@ -31,6 +35,7 @@ import {
   SCHEMA_LIMITS,
   type Category,
   type DietaryType,
+  type GroupOrder,
   type Product,
   type ProductUnitType,
   type Society,
@@ -47,6 +52,7 @@ interface AdminProductsPanelProps {
   products: Product[];
   societies: Society[];
   categories: Category[];
+  campaigns?: GroupOrder[];
   onNotify: (message: string, type?: 'success' | 'error') => void;
 }
 
@@ -66,6 +72,8 @@ const EMPTY_PRODUCT: CreateProductInput = {
   bulkPrice: 399,
   minGroupTarget: 50,
   availableStock: 300,
+  societyId: '',
+  societyName: '',
   active: true,
 };
 
@@ -73,19 +81,34 @@ export function AdminProductsPanel({
   products,
   societies,
   categories,
+  campaigns = [],
   onNotify,
 }: AdminProductsPanelProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'HIDDEN'>('ALL');
+  const [societyFilter, setSocietyFilter] = useState<string>('ALL');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [form, setForm] = useState<CreateProductInput>(EMPTY_PRODUCT);
   const [uploadingImg, setUploadingImg] = useState(false);
   const [uploadHint, setUploadHint] = useState<string | null>(null);
-  const [launchForAllSocieties, setLaunchForAllSocieties] = useState(true);
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [copyingId, setCopyingId] = useState<string | null>(null);
+  const [recentlyCopiedId, setRecentlyCopiedId] = useState<string | null>(null);
+  const [quickDrafts, setQuickDrafts] = useState<
+    Record<
+      string,
+      {
+        bulkPrice: string;
+        mrp: string;
+        availableStock: string;
+        minGroupTarget: string;
+      }
+    >
+  >({});
+  const [savingQuickId, setSavingQuickId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -114,14 +137,30 @@ export function AdminProductsPanel({
     return list;
   }, [categories, form.category]);
 
+  const societyMap = useMemo(
+    () => new Map(societies.map((s) => [s.societyId, s])),
+    [societies]
+  );
+
+  const sortedSocieties = useMemo(
+    () =>
+      [...societies].sort((a, b) => {
+        if (a.active !== b.active) return a.active ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      }),
+    [societies]
+  );
+
   const openAddModal = () => {
+    const defaultSociety = sortedSocieties[0] || null;
     setEditingProduct(null);
     setForm({
       ...EMPTY_PRODUCT,
       category: availableCategories[0] || 'Rice & Grains',
+      societyId: defaultSociety?.societyId || '',
+      societyName: defaultSociety?.name || '',
     });
     setUploadHint(null);
-    setLaunchForAllSocieties(true);
     setAddingCategoryInline(false);
     setInlineCategoryName('');
     setFormError(null);
@@ -141,6 +180,10 @@ export function AdminProductsPanel({
         ? [product.imageUrl]
         : [];
 
+    const matchedSociety = product.societyId
+      ? societyMap.get(product.societyId)
+      : undefined;
+
     setEditingProduct(product);
     setForm({
       name: product.name,
@@ -157,6 +200,8 @@ export function AdminProductsPanel({
       bulkPrice: product.bulkPrice,
       minGroupTarget: product.minGroupTarget,
       availableStock: product.availableStock,
+      societyId: product.societyId || '',
+      societyName: matchedSociety?.name || product.societyName || '',
       active: product.active,
     });
     setUploadHint(null);
@@ -282,23 +327,35 @@ export function AdminProductsPanel({
       );
       return;
     }
+    if (!form.societyId) {
+      setFormError(
+        'Please select which society this product is listed for.'
+      );
+      return;
+    }
+    const chosenSociety = societyMap.get(form.societyId);
+    const payload: CreateProductInput = {
+      ...form,
+      societyName: chosenSociety?.name || form.societyName || '',
+    };
+
     setSaving(true);
     setFormError(null);
     try {
       if (editingProduct) {
-        await updateProductFullAdmin(editingProduct.productId, form);
-        onNotify(`Updated product "${form.name}".`);
-      } else {
-        await createProductAdmin(
-          form,
-          launchForAllSocieties ? societies.filter((s) => s.active) : []
+        await updateProductFullAdmin(
+          editingProduct.productId,
+          payload,
+          societies,
+          campaigns
         );
         onNotify(
-          `Added product "${form.name}" (${formatProductUnit(form.packQuantity, form.unitType)})${
-            launchForAllSocieties && societies.length > 0
-              ? ' and launched active society deals.'
-              : ' to Firestore catalog.'
-          }`
+          `Updated product "${payload.name}" for ${payload.societyName || 'selected society'}.`
+        );
+      } else {
+        await createProductAdmin(payload, societies);
+        onNotify(
+          `Listed "${payload.name}" (${formatProductUnit(payload.packQuantity, payload.unitType)}) exclusively for ${payload.societyName || 'selected society'}.`
         );
       }
       setModalOpen(false);
@@ -321,24 +378,35 @@ export function AdminProductsPanel({
         ? product.imageUrls.slice(0, MAX_IMAGES)
         : [product.imageUrl];
 
+    const liveSocName = product.societyId
+      ? societyMap.get(product.societyId)?.name || product.societyName || ''
+      : product.societyName || '';
+
     try {
-      await updateProductFullAdmin(product.productId, {
-        name: product.name,
-        imageUrls: existingImages,
-        barcode: product.barcode || '',
-        shortDescription:
-          product.shortDescription || product.description.slice(0, 140),
-        description: product.description,
-        category: product.category,
-        dietaryType: product.dietaryType || 'VEG',
-        unitType: parsedUnit.unitType,
-        packQuantity: parsedUnit.packQuantity,
-        mrp: product.mrp,
-        bulkPrice: product.bulkPrice,
-        minGroupTarget: product.minGroupTarget,
-        availableStock: product.availableStock,
-        active: !product.active,
-      });
+      await updateProductFullAdmin(
+        product.productId,
+        {
+          name: product.name,
+          imageUrls: existingImages,
+          barcode: product.barcode || '',
+          shortDescription:
+            product.shortDescription || product.description.slice(0, 140),
+          description: product.description,
+          category: product.category,
+          dietaryType: product.dietaryType || 'VEG',
+          unitType: parsedUnit.unitType,
+          packQuantity: parsedUnit.packQuantity,
+          mrp: product.mrp,
+          bulkPrice: product.bulkPrice,
+          minGroupTarget: product.minGroupTarget,
+          availableStock: product.availableStock,
+          societyId: product.societyId || '',
+          societyName: liveSocName,
+          active: !product.active,
+        },
+        societies,
+        campaigns
+      );
       onNotify(
         !product.active
           ? `"${product.name}" is now visible to customers.`
@@ -351,6 +419,160 @@ export function AdminProductsPanel({
       );
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleCopyProduct = async (product: Product) => {
+    const targetSocId =
+      product.societyId || sortedSocieties[0]?.societyId || '';
+    if (!targetSocId) {
+      onNotify(
+        'Please create at least one society first before copying a product.',
+        'error'
+      );
+      return;
+    }
+
+    const parsedUnit =
+      product.unitType && product.packQuantity
+        ? { unitType: product.unitType, packQuantity: product.packQuantity }
+        : parseLegacyUnit(product.unit);
+
+    const existingImages =
+      product.imageUrls && product.imageUrls.length > 0
+        ? product.imageUrls.slice(0, MAX_IMAGES)
+        : [product.imageUrl];
+
+    const resolvedSocName =
+      societyMap.get(targetSocId)?.name || product.societyName || '';
+
+    setCopyingId(product.productId);
+    try {
+      const created = await createProductAdmin(
+        {
+          name: product.name,
+          imageUrls: existingImages,
+          barcode: product.barcode || '',
+          shortDescription:
+            product.shortDescription || product.description.slice(0, 140),
+          description: product.description,
+          category: product.category,
+          dietaryType: product.dietaryType || 'VEG',
+          unitType: parsedUnit.unitType,
+          packQuantity: parsedUnit.packQuantity,
+          mrp: product.mrp,
+          bulkPrice: product.bulkPrice,
+          minGroupTarget: product.minGroupTarget,
+          availableStock: product.availableStock,
+          deliveryCharge: product.deliveryCharge,
+          societyId: targetSocId,
+          societyName: resolvedSocName,
+          active: product.active,
+        },
+        societies
+      );
+      setRecentlyCopiedId(created.productId);
+      onNotify(
+        `Copied "${product.name}"! Click Edit on the new copy to change its society.`
+      );
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : 'Unable to copy product.',
+        'error'
+      );
+    } finally {
+      setCopyingId(null);
+    }
+  };
+
+  const getQuickDraft = (product: Product) => {
+    const existing = quickDrafts[product.productId];
+    if (existing) return existing;
+    return {
+      bulkPrice: String(product.bulkPrice),
+      mrp: String(product.mrp),
+      availableStock: String(product.availableStock),
+      minGroupTarget: String(product.minGroupTarget),
+    };
+  };
+
+  const handleQuickFieldChange = (
+    product: Product,
+    field: 'bulkPrice' | 'mrp' | 'availableStock' | 'minGroupTarget',
+    value: string
+  ) => {
+    setQuickDrafts((prev) => {
+      const current = prev[product.productId] || {
+        bulkPrice: String(product.bulkPrice),
+        mrp: String(product.mrp),
+        availableStock: String(product.availableStock),
+        minGroupTarget: String(product.minGroupTarget),
+      };
+      return {
+        ...prev,
+        [product.productId]: {
+          ...current,
+          [field]: value,
+        },
+      };
+    });
+  };
+
+  const handleQuickReset = (productId: string) => {
+    setQuickDrafts((prev) => {
+      const next = { ...prev };
+      delete next[productId];
+      return next;
+    });
+  };
+
+  const handleQuickSave = async (product: Product) => {
+    const draft = getQuickDraft(product);
+    const nextBulk = Number(draft.bulkPrice);
+    const nextMrp = Number(draft.mrp);
+    const nextStock = Number(draft.availableStock);
+    const nextTarget = Number(draft.minGroupTarget);
+
+    if (!Number.isFinite(nextMrp) || nextMrp <= 0 || nextMrp > 100000) {
+      onNotify('MRP must be between ₹1 and ₹1,00,000.', 'error');
+      return;
+    }
+    if (!Number.isFinite(nextBulk) || nextBulk <= 0 || nextBulk > nextMrp) {
+      onNotify(`Bulk price must be between ₹1 and MRP (₹${nextMrp}).`, 'error');
+      return;
+    }
+    if (!Number.isInteger(nextStock) || nextStock < 0 || nextStock > 100000) {
+      onNotify('Stock must be a whole number between 0 and 1,00,000.', 'error');
+      return;
+    }
+    if (!Number.isInteger(nextTarget) || nextTarget < 5 || nextTarget > 10000) {
+      onNotify('Min target must be a whole number between 5 and 10,000.', 'error');
+      return;
+    }
+
+    setSavingQuickId(product.productId);
+    try {
+      await quickUpdateProductPricingAdmin(
+        product.productId,
+        {
+          bulkPrice: nextBulk,
+          mrp: nextMrp,
+          availableStock: nextStock,
+          minGroupTarget: nextTarget,
+        },
+        campaigns
+      );
+      handleQuickReset(product.productId);
+      onNotify(
+        `Updated "${product.name}" — Bulk ₹${nextBulk}, MRP ₹${nextMrp}, Stock ${nextStock}, Target ${nextTarget}.`
+      );
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : 'Unable to update product rate.',
+        'error'
+      );
+    } finally {
+      setSavingQuickId(null);
     }
   };
 
@@ -388,12 +610,21 @@ export function AdminProductsPanel({
   const filtered = products.filter((p) => {
     if (statusFilter === 'ACTIVE' && !p.active) return false;
     if (statusFilter === 'HIDDEN' && p.active) return false;
+    if (societyFilter !== 'ALL' && (p.societyId || '') !== societyFilter) {
+      return false;
+    }
     const q = search.trim().toLowerCase();
     if (!q) return true;
+    const liveSocName = (
+      (p.societyId ? societyMap.get(p.societyId)?.name : '') ||
+      p.societyName ||
+      ''
+    ).toLowerCase();
     return (
       p.name.toLowerCase().includes(q) ||
       p.category.toLowerCase().includes(q) ||
       p.unit.toLowerCase().includes(q) ||
+      liveSocName.includes(q) ||
       (p.barcode || '').toLowerCase().includes(q) ||
       (p.shortDescription || '').toLowerCase().includes(q)
     );
@@ -407,7 +638,7 @@ export function AdminProductsPanel({
             Products &amp; Bulk Pricing ({products.length})
           </h2>
           <p className="text-xs text-zinc-500 mt-0.5">
-            Upload up to 5 photos, manage bulk pricing, hide or show items live, and download Day / Month / Year PDF reports.
+            Upload up to 5 photos, assign each product to its target society, manage bulk pricing, and export PDF reports.
           </p>
         </div>
         <button
@@ -434,17 +665,35 @@ export function AdminProductsPanel({
         }}
       />
 
-      {/* Search + Status Filter Tabs */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="relative flex-1 max-w-md">
-          <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search products by name, category, barcode or weight..."
-            className="w-full pl-10 pr-4 py-2.5 min-h-[44px] text-sm bg-white border border-zinc-200 rounded-xl focus:border-emerald-700 focus:ring-1 focus:ring-emerald-700"
-          />
+      {/* Search + Society Filter + Status Filter Tabs */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-1">
+          <div className="relative flex-1 max-w-md">
+            <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search products by name, society, category, barcode..."
+              className="w-full pl-10 pr-4 py-2.5 min-h-[44px] text-sm bg-white border border-zinc-200 rounded-xl focus:border-emerald-700 focus:ring-1 focus:ring-emerald-700"
+            />
+          </div>
+
+          {sortedSocieties.length > 0 && (
+            <select
+              aria-label="Filter products by society"
+              value={societyFilter}
+              onChange={(e) => setSocietyFilter(e.target.value)}
+              className="px-3.5 py-2.5 min-h-[44px] text-xs font-semibold text-zinc-800 bg-white border border-zinc-200 rounded-xl focus:border-emerald-700 focus:ring-1 focus:ring-emerald-700 sm:max-w-[230px]"
+            >
+              <option value="ALL">All Societies ({products.length})</option>
+              {sortedSocieties.map((soc) => (
+                <option key={soc.societyId} value={soc.societyId}>
+                  {soc.name} ({products.filter((p) => p.societyId === soc.societyId).length})
+                </option>
+              ))}
+            </select>
+          )}
         </div>
 
         <div className="inline-flex items-center gap-1 p-1 bg-zinc-200/60 rounded-xl w-fit">
@@ -490,14 +739,46 @@ export function AdminProductsPanel({
         ) : (
           <div className="divide-y divide-zinc-100">
             {filtered.map((product) => {
+              const draft = getQuickDraft(product);
+              const draftBulkNum = Number(draft.bulkPrice);
+              const draftMrpNum = Number(draft.mrp);
+              const draftStockNum = Number(draft.availableStock);
+              const draftTargetNum = Number(draft.minGroupTarget);
+              const isQuickDirty =
+                draft.bulkPrice !== String(product.bulkPrice) ||
+                draft.mrp !== String(product.mrp) ||
+                draft.availableStock !== String(product.availableStock) ||
+                draft.minGroupTarget !== String(product.minGroupTarget);
+              const effectiveMrp =
+                Number.isFinite(draftMrpNum) && draftMrpNum > 0
+                  ? draftMrpNum
+                  : product.mrp;
+              const effectiveBulk =
+                Number.isFinite(draftBulkNum) && draftBulkNum > 0
+                  ? draftBulkNum
+                  : product.bulkPrice;
+              const saveRs = Math.max(0, Math.round((effectiveMrp - effectiveBulk) * 100) / 100);
               const savePct =
-                product.mrp > 0
-                  ? Math.round(
-                      ((product.mrp - product.bulkPrice) / product.mrp) * 100
-                    )
+                effectiveMrp > 0
+                  ? Math.max(0, Math.round(((effectiveMrp - effectiveBulk) / effectiveMrp) * 100))
                   : 0;
+              const isInvalidQuickPrice =
+                isQuickDirty &&
+                (!Number.isFinite(draftMrpNum) ||
+                  draftMrpNum <= 0 ||
+                  !Number.isFinite(draftBulkNum) ||
+                  draftBulkNum <= 0 ||
+                  draftBulkNum > draftMrpNum ||
+                  !Number.isInteger(draftStockNum) ||
+                  draftStockNum < 0 ||
+                  !Number.isInteger(draftTargetNum) ||
+                  draftTargetNum < 5);
+
               const isConfirming = confirmDeleteId === product.productId;
               const isBusy = busyId === product.productId;
+              const isCopying = copyingId === product.productId;
+              const isSavingQuick = savingQuickId === product.productId;
+              const isNewCopy = recentlyCopiedId === product.productId;
               const photoCount =
                 product.imageUrls && product.imageUrls.length > 0
                   ? product.imageUrls.length
@@ -507,13 +788,15 @@ export function AdminProductsPanel({
                 <div
                   key={product.productId}
                   className={`p-4 transition-colors ${
-                    product.active
+                    isNewCopy
+                      ? 'bg-emerald-50/50 ring-1 ring-inset ring-emerald-300'
+                      : product.active
                       ? 'bg-white hover:bg-zinc-50/70'
                       : 'bg-zinc-50/80 hover:bg-zinc-100/60'
                   }`}
                 >
                   <div className="flex flex-col gap-3">
-                    {/* Top Row: Thumbnail + Details + Pricing Metrics */}
+                    {/* Top Row: Thumbnail + Details + Inline Editable Pricing & Stock Strip */}
                     <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                       {/* Left: Image & Product Identity */}
                       <div className="flex items-start gap-3 min-w-0 flex-1">
@@ -554,13 +837,18 @@ export function AdminProductsPanel({
                             >
                               {product.active ? 'Active' : 'Hidden from Customers'}
                             </span>
+                            {isNewCopy && (
+                              <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-emerald-700 text-white">
+                                New Copy
+                              </span>
+                            )}
                           </div>
 
                           <p className="text-xs text-zinc-500 mt-1 line-clamp-1">
                             {product.shortDescription || product.description}
                           </p>
 
-                          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-600">
+                          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-zinc-600">
                             <span className="font-semibold text-zinc-900">
                               {product.unit}
                             </span>
@@ -568,6 +856,26 @@ export function AdminProductsPanel({
                               ·
                             </span>
                             <span>{product.category}</span>
+                            <span aria-hidden="true" className="text-zinc-300">
+                              ·
+                            </span>
+                            {(() => {
+                              const resolvedSocName =
+                                (product.societyId
+                                  ? societyMap.get(product.societyId)?.name
+                                  : '') || product.societyName;
+                              return resolvedSocName ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-900">
+                                  <Building2 className="w-3 h-3 text-emerald-700 shrink-0" />
+                                  {resolvedSocName}
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-900">
+                                  <Building2 className="w-3 h-3 text-amber-700 shrink-0" />
+                                  Society not assigned (Edit to assign)
+                                </span>
+                              );
+                            })()}
                             {product.barcode && (
                               <>
                                 <span aria-hidden="true" className="text-zinc-300">
@@ -583,51 +891,204 @@ export function AdminProductsPanel({
                         </div>
                       </div>
 
-                      {/* Right Metrics Strip (fits cleanly on 1 screen without scroll) */}
-                      <div className="grid grid-cols-3 gap-2 sm:gap-3 lg:w-[300px] shrink-0 bg-zinc-50/90 border border-zinc-200/80 rounded-xl p-2.5">
-                        <div>
-                          <p className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">
-                            Bulk / MRP
-                          </p>
-                          <p className="font-mono text-sm font-bold text-zinc-950 tabular-nums leading-tight mt-0.5">
-                            ₹{product.bulkPrice.toLocaleString('en-IN')}
-                          </p>
-                          <p className="text-[11px] font-mono text-zinc-400 line-through tabular-nums">
-                            ₹{product.mrp.toLocaleString('en-IN')}
-                          </p>
+                      {/* Right Inline-Editable Pricing, Discount & Stock Strip */}
+                      <div
+                        className={`lg:w-[370px] shrink-0 rounded-xl p-2.5 border transition-colors ${
+                          isQuickDirty
+                            ? 'bg-emerald-50/70 border-emerald-300'
+                            : 'bg-zinc-50/90 border-zinc-200/80'
+                        }`}
+                      >
+                        <div className="grid grid-cols-3 gap-2">
+                          {/* Col 1: Bulk & MRP Editable Inputs */}
+                          <div className="space-y-1">
+                            <p className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">
+                              Bulk / MRP (₹)
+                            </p>
+                            <label className="flex items-center gap-1 bg-white border border-zinc-200 focus-within:border-emerald-700 rounded-lg px-1.5 py-1">
+                              <span className="text-[10px] font-semibold text-emerald-800 shrink-0">
+                                ₹
+                              </span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={100000}
+                                step="any"
+                                aria-label={`Bulk price for ${product.name}`}
+                                value={draft.bulkPrice}
+                                onChange={(e) =>
+                                  handleQuickFieldChange(
+                                    product,
+                                    'bulkPrice',
+                                    e.target.value
+                                  )
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' && isQuickDirty) {
+                                    e.preventDefault();
+                                    void handleQuickSave(product);
+                                  }
+                                }}
+                                className="w-full min-w-0 font-mono text-xs font-bold text-zinc-950 bg-transparent outline-none tabular-nums"
+                                title="Bulk Price (₹)"
+                              />
+                            </label>
+                            <label className="flex items-center gap-1 bg-white border border-zinc-200 focus-within:border-emerald-700 rounded-lg px-1.5 py-1">
+                              <span className="text-[10px] font-medium text-zinc-400 shrink-0">
+                                MRP
+                              </span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={100000}
+                                step="any"
+                                aria-label={`MRP for ${product.name}`}
+                                value={draft.mrp}
+                                onChange={(e) =>
+                                  handleQuickFieldChange(
+                                    product,
+                                    'mrp',
+                                    e.target.value
+                                  )
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' && isQuickDirty) {
+                                    e.preventDefault();
+                                    void handleQuickSave(product);
+                                  }
+                                }}
+                                className="w-full min-w-0 font-mono text-[11px] font-semibold text-zinc-600 bg-transparent outline-none tabular-nums"
+                                title="Market Price / MRP (₹)"
+                              />
+                            </label>
+                          </div>
+
+                          {/* Col 2: Auto-calculated Discount + Quick Save */}
+                          <div className="flex flex-col justify-between">
+                            <div>
+                              <p className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">
+                                Discount
+                              </p>
+                              <p className="font-mono text-sm font-bold text-emerald-700 tabular-nums leading-tight mt-1">
+                                {savePct}% off
+                              </p>
+                              <p className="text-[11px] text-zinc-500 tabular-nums mt-0.5">
+                                Save ₹{saveRs.toLocaleString('en-IN')}
+                              </p>
+                            </div>
+                          </div>
+
+                          {/* Col 3: Stock & Min Target Editable Inputs */}
+                          <div className="space-y-1">
+                            <p className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">
+                              Stock / Min
+                            </p>
+                            <label className="flex items-center gap-1 bg-white border border-zinc-200 focus-within:border-emerald-700 rounded-lg px-1.5 py-1">
+                              <span className="text-[10px] font-medium text-zinc-400 shrink-0">
+                                Qty
+                              </span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={100000}
+                                aria-label={`Available stock for ${product.name}`}
+                                value={draft.availableStock}
+                                onChange={(e) =>
+                                  handleQuickFieldChange(
+                                    product,
+                                    'availableStock',
+                                    e.target.value
+                                  )
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' && isQuickDirty) {
+                                    e.preventDefault();
+                                    void handleQuickSave(product);
+                                  }
+                                }}
+                                className="w-full min-w-0 font-mono text-xs font-bold text-zinc-900 bg-transparent outline-none tabular-nums"
+                                title="Available Stock"
+                              />
+                            </label>
+                            <label className="flex items-center gap-1 bg-white border border-zinc-200 focus-within:border-emerald-700 rounded-lg px-1.5 py-1">
+                              <span className="text-[10px] font-medium text-zinc-400 shrink-0">
+                                Min
+                              </span>
+                              <input
+                                type="number"
+                                min={5}
+                                max={10000}
+                                aria-label={`Min target for ${product.name}`}
+                                value={draft.minGroupTarget}
+                                onChange={(e) =>
+                                  handleQuickFieldChange(
+                                    product,
+                                    'minGroupTarget',
+                                    e.target.value
+                                  )
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' && isQuickDirty) {
+                                    e.preventDefault();
+                                    void handleQuickSave(product);
+                                  }
+                                }}
+                                className="w-full min-w-0 font-mono text-[11px] font-semibold text-zinc-600 bg-transparent outline-none tabular-nums"
+                                title="Min Group Target (Orders)"
+                              />
+                            </label>
+                          </div>
                         </div>
 
-                        <div>
-                          <p className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">
-                            Discount
-                          </p>
-                          <p className="font-mono text-sm font-bold text-emerald-700 tabular-nums leading-tight mt-0.5">
-                            {savePct}% off
-                          </p>
-                          <p className="text-[11px] text-zinc-500 tabular-nums">
-                            Save ₹{Math.max(0, product.mrp - product.bulkPrice)}
-                          </p>
-                        </div>
-
-                        <div>
-                          <p className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">
-                            Stock / Min
-                          </p>
-                          <p className="font-mono text-sm font-bold text-zinc-900 tabular-nums leading-tight mt-0.5">
-                            {product.availableStock.toLocaleString('en-IN')}
-                          </p>
-                          <p className="text-[11px] text-zinc-500 tabular-nums">
-                            Target: {product.minGroupTarget}
-                          </p>
-                        </div>
+                        {isQuickDirty && (
+                          <div className="mt-2 pt-2 border-t border-emerald-200/80 flex items-center justify-between gap-2">
+                            <span className="text-[10.5px] font-medium text-emerald-900 truncate">
+                              {isInvalidQuickPrice
+                                ? 'Check Bulk ≤ MRP & Min ≥ 5'
+                                : 'Unsaved rate/stock change'}
+                            </span>
+                            <div className="inline-flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                disabled={isSavingQuick}
+                                onClick={() => handleQuickReset(product.productId)}
+                                title="Reset changes"
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-zinc-600 bg-white hover:bg-zinc-100 border border-zinc-200 rounded-lg cursor-pointer"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isSavingQuick || isInvalidQuickPrice}
+                                onClick={() => handleQuickSave(product)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 rounded-lg cursor-pointer"
+                              >
+                                {isSavingQuick ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Check className="w-3 h-3" />
+                                )}
+                                {isSavingQuick ? 'Updating...' : 'Update'}
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     </div>
 
-                    {/* Bottom Action Bar: Always 100% Visible (Hide/Show, Edit, Delete) */}
+                    {/* Bottom Action Bar: Always 100% Visible (Hide/Show, Copy, Edit, Delete) */}
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-zinc-100">
                       <span className="text-[11px] text-zinc-500">
                         {product.active
-                          ? 'Visible on Customer Storefront'
+                          ? (() => {
+                              const resolvedSocName =
+                                (product.societyId
+                                  ? societyMap.get(product.societyId)?.name
+                                  : '') || product.societyName;
+                              return resolvedSocName
+                                ? `Visible to ${resolvedSocName} members & Home Page`
+                                : 'Visible on Customer Storefront';
+                            })()
                           : 'Hidden — not shown to customers until you click Show'}
                       </span>
 
@@ -679,7 +1140,24 @@ export function AdminProductsPanel({
 
                           <button
                             type="button"
-                            onClick={() => openEditModal(product)}
+                            disabled={isCopying || isBusy}
+                            onClick={() => handleCopyProduct(product)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors cursor-pointer disabled:opacity-60"
+                          >
+                            {isCopying ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                            {isCopying ? 'Copying...' : 'Copy'}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isNewCopy) setRecentlyCopiedId(null);
+                              openEditModal(product);
+                            }}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold text-zinc-700 bg-zinc-100 hover:bg-zinc-200 rounded-lg cursor-pointer"
                           >
                             <Pencil className="w-3.5 h-3.5" />
@@ -930,6 +1408,47 @@ export function AdminProductsPanel({
                 </div>
               )}
 
+              {/* Target Society Selector (Required — Product is exclusive to this society for logged-in members) */}
+              <div className="p-4 rounded-2xl border border-emerald-200 bg-emerald-50/50 space-y-2">
+                <label className="flex items-center gap-1.5 text-xs font-semibold text-emerald-950">
+                  <Building2 className="w-3.5 h-3.5 text-emerald-700" />
+                  Select Society (Target Society for this Product) *
+                </label>
+                {sortedSocieties.length === 0 ? (
+                  <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+                    No societies found yet. Please add a society in &ldquo;Sites &amp; Societies&rdquo; first before listing a product.
+                  </p>
+                ) : (
+                  <>
+                    <select
+                      required
+                      value={form.societyId}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        const soc = societyMap.get(nextId);
+                        setForm({
+                          ...form,
+                          societyId: nextId,
+                          societyName: soc?.name || '',
+                        });
+                      }}
+                      className="w-full px-3.5 py-2.5 min-h-[44px] text-sm font-medium bg-white border border-emerald-300 rounded-xl focus:border-emerald-700 focus:ring-1 focus:ring-emerald-700"
+                    >
+                      <option value="">-- Choose Society --</option>
+                      {sortedSocieties.map((soc) => (
+                        <option key={soc.societyId} value={soc.societyId}>
+                          {soc.name} ({soc.societyCode}) · {soc.city}
+                          {!soc.active ? ' [Hidden]' : ''}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-[11px] text-emerald-900/80 leading-relaxed">
+                      Only customers registered in this selected society will see and order this product after login. The public home page displays all products.
+                    </p>
+                  </>
+                )}
+              </div>
+
               {/* Veg / Non-Veg Selection */}
               <div>
                 <label className="block text-xs font-semibold text-zinc-700 mb-1.5">
@@ -1167,20 +1686,8 @@ export function AdminProductsPanel({
                     onChange={(e) => setForm({ ...form, active: e.target.checked })}
                     className="w-4 h-4 accent-emerald-700 rounded"
                   />
-                  Product is active in catalog
+                  Product is active in catalog (launches live for the selected society)
                 </label>
-
-                {!editingProduct && societies.filter((s) => s.active).length > 0 && (
-                  <label className="flex items-center gap-2.5 text-xs font-medium text-zinc-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={launchForAllSocieties}
-                      onChange={(e) => setLaunchForAllSocieties(e.target.checked)}
-                      className="w-4 h-4 accent-emerald-700 rounded"
-                    />
-                    Launch active group-buying deals across all {societies.filter((s) => s.active).length} active societies right away
-                  </label>
-                )}
               </div>
 
               {formError && (

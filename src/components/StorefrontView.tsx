@@ -50,18 +50,13 @@ export function StorefrontView({
   };
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Deduplicate deals by productId for public guests (or customers who haven't picked a society yet)
-  // so no permanent society name is leaked and every active product deal appears cleanly once.
+  // Logged-in customers strictly see ONLY products registered for their own society.
+  // Public Home Page visitors (logged out) can browse all active products across societies.
   const visibleDeals = useMemo(() => {
-    const hasLinkedSociety = Boolean(
-      isLoggedInCustomer && customerProfile?.societyId && selectedSociety
-    );
-
-    if (hasLinkedSociety && selectedSociety) {
-      const societyMatches = campaigns.filter(
-        (c) => c.societyId === selectedSociety.societyId
-      );
-      if (societyMatches.length > 0) return societyMatches;
+    if (isLoggedInCustomer) {
+      const registeredSocietyId = customerProfile?.societyId || '';
+      if (!registeredSocietyId) return [];
+      return campaigns.filter((c) => c.societyId === registeredSocietyId);
     }
 
     const bestByProduct = new Map<string, GroupOrder>();
@@ -81,7 +76,7 @@ export function StorefrontView({
       }
     }
     return Array.from(bestByProduct.values());
-  }, [campaigns, isLoggedInCustomer, customerProfile?.societyId, selectedSociety]);
+  }, [campaigns, isLoggedInCustomer, customerProfile?.societyId]);
 
   const categoryTabs = useMemo(() => {
     const seen = new Set<string>(['all']);
@@ -308,23 +303,40 @@ export function StorefrontView({
           </div>
         ) : filteredDeals.length === 0 ? (
           <div className="border border-stone-200 rounded-2xl p-8 sm:p-12 text-center bg-white">
-            <h3 className="text-base sm:text-lg font-semibold text-[#052E24]">
-              No matching deals found
-            </h3>
-            <p className="text-xs sm:text-sm text-stone-600 mt-1">
-              Clear your search filter or switch to All categories to view all
-              running bulk deals.
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedCategory('All');
-                setSearchQuery('');
-              }}
-              className="mt-4 px-4 py-2.5 min-h-[42px] text-xs sm:text-sm font-semibold text-white bg-[#065F46] hover:bg-[#052E24] rounded-xl transition-colors cursor-pointer"
-            >
-              Show All Deals
-            </button>
+            {isLoggedInCustomer && visibleDeals.length === 0 ? (
+              <>
+                <h3 className="text-base sm:text-lg font-semibold text-[#052E24]">
+                  No products listed for{' '}
+                  {selectedSociety?.name ||
+                    customerProfile?.societyName ||
+                    'your society'}{' '}
+                  yet
+                </h3>
+                <p className="text-xs sm:text-sm text-stone-600 mt-1.5 max-w-md mx-auto">
+                  Only products listed exclusively for your registered society appear here. New bulk grocery deals will show up automatically as soon as they are added for your society.
+                </p>
+              </>
+            ) : (
+              <>
+                <h3 className="text-base sm:text-lg font-semibold text-[#052E24]">
+                  No matching deals found
+                </h3>
+                <p className="text-xs sm:text-sm text-stone-600 mt-1">
+                  Clear your search filter or switch to All categories to view all
+                  running bulk deals.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedCategory('All');
+                    setSearchQuery('');
+                  }}
+                  className="mt-4 px-4 py-2.5 min-h-[42px] text-xs sm:text-sm font-semibold text-white bg-[#065F46] hover:bg-[#052E24] rounded-xl transition-colors cursor-pointer"
+                >
+                  Show All Deals
+                </button>
+              </>
+            )}
           </div>
         ) : (
           <div className="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2 sm:gap-4">

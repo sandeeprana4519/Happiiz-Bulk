@@ -240,6 +240,17 @@
           "minLength": 1,
           "maxLength": 40
         },
+        "societyId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Target residential society document ID this product is listed for."
+        },
+        "societyName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Cached name of the target residential society this product is listed for."
+        },
         "active": {
           "type": "boolean"
         },
