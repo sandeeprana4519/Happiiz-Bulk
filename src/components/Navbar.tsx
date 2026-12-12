@@ -56,18 +56,23 @@ export function Navbar({
 
   return (
     <header className="sticky top-0 z-40 bg-gradient-to-r from-[#043629] via-[#065F46] to-[#044533] text-white border-b border-emerald-400/20 shadow-sm">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-3 sm:gap-6">
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-2 sm:gap-6">
         {/* Zone 1: Single-line Brand Wordmark */}
-        <div className="flex items-center gap-6 min-w-0">
+        <div className="flex items-center gap-4 sm:gap-6 min-w-0">
           <button
             type="button"
             onClick={() => {
               onNavigate('campaigns');
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
-            className="font-display text-base sm:text-lg font-bold tracking-tight text-white hover:text-amber-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-2 min-w-0 font-display text-[15px] sm:text-lg font-bold tracking-tight text-white hover:text-amber-200 transition-colors cursor-pointer"
           >
-            {brandName}
+            <img
+              src="/logo.png"
+              alt={brandName}
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg object-cover ring-1 ring-white/30 shadow-xs shrink-0"
+            />
+            <span className="truncate">{brandName}</span>
           </button>
 
           {/* Zone 2: Clean Single-Line Desktop Navigation Links */}
@@ -124,7 +129,7 @@ export function Navbar({
           )}
         </div>
 
-        {/* Zone 3: Exact Ditto Actions (3-Line Categories + 3-Dot Quick Panel + Login / Sign Up) */}
+        {/* Zone 3: Exact Ditto Actions (3-Line Categories + 3-Dot Quick Panel + Login) */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {!isLoggedInCustomer && onToggleCategoryMenu && (
             <button
@@ -133,7 +138,7 @@ export function Navbar({
               aria-label="Browse Categories"
               aria-expanded={categoryMenuOpen}
               title="Categories"
-              className={`w-9 h-9 rounded-xl flex items-center justify-center border transition-colors cursor-pointer relative ${
+              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center border transition-colors cursor-pointer relative ${
                 categoryMenuOpen || selectedCategory !== 'All'
                   ? 'bg-amber-400 text-[#043629] border-amber-300 shadow-xs'
                   : 'bg-white/15 text-white border-white/20 hover:bg-white/25'
@@ -153,7 +158,7 @@ export function Navbar({
               aria-label="Platform Info & Menu"
               aria-expanded={quickMenuOpen}
               title="Quick Menu"
-              className={`w-9 h-9 rounded-xl flex items-center justify-center border transition-colors cursor-pointer ${
+              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center border transition-colors cursor-pointer ${
                 quickMenuOpen
                   ? 'bg-amber-400 text-[#043629] border-amber-300 shadow-xs'
                   : 'bg-white/15 text-white border-white/20 hover:bg-white/25'
@@ -176,10 +181,10 @@ export function Navbar({
             <button
               type="button"
               onClick={() => onOpenAuth('customer', 'login')}
-              className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 min-h-[36px] text-xs font-bold text-[#043629] bg-amber-300 hover:bg-amber-200 border border-amber-200 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98]"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 sm:py-2 min-h-[34px] sm:min-h-[36px] text-xs font-bold text-[#043629] bg-amber-300 hover:bg-amber-200 border border-amber-200 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98]"
             >
               <LogIn className="w-3.5 h-3.5" />
-              <span>Login / Sign Up</span>
+              <span>Login</span>
             </button>
           )}
         </div>

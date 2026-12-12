@@ -155,42 +155,49 @@ export function AuthModal({
           <div className="w-10 h-1 bg-white/30 rounded-full mx-auto mb-3 sm:hidden" />
 
           <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-amber-300 mb-0.5">
-                {isAdminPortal ? (
-                  <>
-                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                    <span>Authorized Admin Access</span>
-                  </>
-                ) : isSignup ? (
-                  <>
-                    <UserPlus className="w-3.5 h-3.5 shrink-0" />
-                    <span>Join Community Bulk Savings</span>
-                  </>
-                ) : (
-                  <>
-                    <LogIn className="w-3.5 h-3.5 shrink-0" />
-                    <span>Welcome Back</span>
-                  </>
-                )}
+            <div className="flex items-center gap-3 min-w-0">
+              <img
+                src="/logo.png"
+                alt="Happiiz Bulk"
+                className="w-10 h-10 rounded-xl object-cover ring-1 ring-white/30 shadow-xs shrink-0"
+              />
+              <div className="min-w-0">
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-amber-300 mb-0.5">
+                  {isAdminPortal ? (
+                    <>
+                      <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                      <span>Authorized Admin Access</span>
+                    </>
+                  ) : isSignup ? (
+                    <>
+                      <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                      <span>Join Community Bulk Savings</span>
+                    </>
+                  ) : (
+                    <>
+                      <LogIn className="w-3.5 h-3.5 shrink-0" />
+                      <span>Welcome Back</span>
+                    </>
+                  )}
+                </div>
+                <h2
+                  id="auth-modal-title"
+                  className="font-display text-lg sm:text-xl font-bold tracking-tight text-white"
+                >
+                  {isAdminPortal
+                    ? 'Admin Portal Login'
+                    : isSignup
+                    ? 'Customer Registration'
+                    : 'Customer Login'}
+                </h2>
+                <p className="text-xs mt-0.5 text-emerald-100/85">
+                  {isAdminPortal
+                    ? 'Sign in with your authorized Admin Email ID & Password'
+                    : isSignup
+                    ? 'Register with your Email ID, Password, Society, Tower & Flat'
+                    : 'Sign in with your registered Email ID & Password'}
+                </p>
               </div>
-              <h2
-                id="auth-modal-title"
-                className="font-display text-lg sm:text-xl font-bold tracking-tight text-white"
-              >
-                {isAdminPortal
-                  ? 'Admin Portal Login'
-                  : isSignup
-                  ? 'Customer Registration'
-                  : 'Customer Login'}
-              </h2>
-              <p className="text-xs mt-0.5 text-emerald-100/85">
-                {isAdminPortal
-                  ? 'Sign in with your authorized Admin Email ID & Password'
-                  : isSignup
-                  ? 'Register with your Email ID, Password, Society, Tower & Flat'
-                  : 'Sign in with your registered Email ID & Password'}
-              </p>
             </div>
             <button
               type="button"
