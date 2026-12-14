@@ -233,25 +233,60 @@ function HappiizBulkShell() {
     return () => unsubSettings();
   }, [authReady]);
 
+  const customerSocietyId = isActiveCustomerSession
+    ? (profile?.societyId || '').trim()
+    : '';
+  const waitingForCustomerProfile = isActiveCustomerSession && profile === null;
+
   // 1. Public / Customer Catalog listeners (ONLY run when NOT in an Admin session)
   useEffect(() => {
-    if (!authReady || isActiveAdminSession) {
+    if (!authReady || isActiveAdminSession || waitingForCustomerProfile) {
       setSocieties([]);
       setProducts([]);
       setCategories([]);
       setCampaigns([]);
-      setCatalogLoading(false);
+      setCatalogLoading(waitingForCustomerProfile);
       return;
     }
 
     setCatalogLoading(true);
     let societiesLoaded = false;
     let productsLoaded = false;
-    let campaignsLoaded = false;
+    let activeCampaignsLoaded = false;
+    let reachedCampaignsLoaded = false;
+    let fulfilledCampaignsLoaded = false;
+    const campaignBuckets: Record<'ACTIVE' | 'TARGET_REACHED' | 'FULFILLED', GroupOrder[]> = {
+      ACTIVE: [],
+      TARGET_REACHED: [],
+      FULFILLED: [],
+    };
     const checkDone = () => {
-      if (societiesLoaded && productsLoaded && campaignsLoaded) {
+      if (
+        societiesLoaded &&
+        productsLoaded &&
+        activeCampaignsLoaded &&
+        reachedCampaignsLoaded &&
+        fulfilledCampaignsLoaded
+      ) {
         setCatalogLoading(false);
       }
+    };
+    const syncMergedCampaigns = () => {
+      const merged = [
+        ...campaignBuckets.ACTIVE,
+        ...campaignBuckets.TARGET_REACHED,
+        ...campaignBuckets.FULFILLED,
+      ];
+      const byId = new Map<string, GroupOrder>();
+      for (const item of merged) {
+        byId.set(item.groupOrderId, item);
+      }
+      const list = Array.from(byId.values()).sort((a, b) => {
+        if (a.status === 'ACTIVE' && b.status !== 'ACTIVE') return -1;
+        if (a.status !== 'ACTIVE' && b.status === 'ACTIVE') return 1;
+        return a.remainingOrders - b.remainingOrders;
+      });
+      setCampaigns(list);
     };
 
     const unsubSocieties = onSnapshot(
@@ -271,44 +306,6 @@ function HappiizBulkShell() {
       }
     );
 
-    const unsubProducts = onSnapshot(
-      query(collection(db, 'products'), where('active', '==', true)),
-      (snap) => {
-        setProducts(snap.docs.map((d) => d.data() as Product));
-        productsLoaded = true;
-        checkDone();
-      },
-      (err) => {
-        productsLoaded = true;
-        checkDone();
-        handleFirestoreError(err, OperationType.LIST, 'products');
-      }
-    );
-
-    const unsubCampaigns = onSnapshot(
-      query(
-        collection(db, 'groupOrders'),
-        where('status', 'in', ['ACTIVE', 'TARGET_REACHED', 'FULFILLED'])
-      ),
-      (snap) => {
-        const list = snap.docs
-          .map((d) => d.data() as GroupOrder)
-          .sort((a, b) => {
-            if (a.status === 'ACTIVE' && b.status !== 'ACTIVE') return -1;
-            if (a.status !== 'ACTIVE' && b.status === 'ACTIVE') return 1;
-            return a.remainingOrders - b.remainingOrders;
-          });
-        setCampaigns(list);
-        campaignsLoaded = true;
-        checkDone();
-      },
-      (err) => {
-        campaignsLoaded = true;
-        checkDone();
-        handleFirestoreError(err, OperationType.LIST, 'groupOrders');
-      }
-    );
-
     const unsubCategories = onSnapshot(
       query(collection(db, 'categories'), where('active', '==', true)),
       (snap) => {
@@ -322,13 +319,130 @@ function HappiizBulkShell() {
       }
     );
 
+    // Authenticated customer without an assigned societyId cannot query society-isolated collections
+    if (isActiveCustomerSession && !customerSocietyId) {
+      setProducts([]);
+      setCampaigns([]);
+      productsLoaded = true;
+      activeCampaignsLoaded = true;
+      reachedCampaignsLoaded = true;
+      fulfilledCampaignsLoaded = true;
+      checkDone();
+      return () => {
+        unsubSocieties();
+        unsubCategories();
+      };
+    }
+
+    // Security-rule-compatible queries:
+    // - Authenticated customers strictly filter by their assigned societyId from /users/{uid}
+    // - Logged-out visitors browse active public catalog
+    const productsQuery = isActiveCustomerSession
+      ? query(
+          collection(db, 'products'),
+          where('active', '==', true),
+          where('societyId', '==', customerSocietyId)
+        )
+      : query(collection(db, 'products'), where('active', '==', true));
+
+    const activeCampaignsQuery = isActiveCustomerSession
+      ? query(
+          collection(db, 'groupOrders'),
+          where('societyId', '==', customerSocietyId),
+          where('status', '==', 'ACTIVE')
+        )
+      : query(collection(db, 'groupOrders'), where('status', '==', 'ACTIVE'));
+
+    const reachedCampaignsQuery = isActiveCustomerSession
+      ? query(
+          collection(db, 'groupOrders'),
+          where('societyId', '==', customerSocietyId),
+          where('status', '==', 'TARGET_REACHED')
+        )
+      : query(collection(db, 'groupOrders'), where('status', '==', 'TARGET_REACHED'));
+
+    const fulfilledCampaignsQuery = isActiveCustomerSession
+      ? query(
+          collection(db, 'groupOrders'),
+          where('societyId', '==', customerSocietyId),
+          where('status', '==', 'FULFILLED')
+        )
+      : query(collection(db, 'groupOrders'), where('status', '==', 'FULFILLED'));
+
+    const unsubProducts = onSnapshot(
+      productsQuery,
+      (snap) => {
+        setProducts(snap.docs.map((d) => d.data() as Product));
+        productsLoaded = true;
+        checkDone();
+      },
+      (err) => {
+        productsLoaded = true;
+        checkDone();
+        handleFirestoreError(err, OperationType.LIST, 'products');
+      }
+    );
+
+    const unsubActiveCampaigns = onSnapshot(
+      activeCampaignsQuery,
+      (snap) => {
+        campaignBuckets.ACTIVE = snap.docs.map((d) => d.data() as GroupOrder);
+        syncMergedCampaigns();
+        activeCampaignsLoaded = true;
+        checkDone();
+      },
+      (err) => {
+        activeCampaignsLoaded = true;
+        checkDone();
+        handleFirestoreError(err, OperationType.LIST, 'groupOrders');
+      }
+    );
+
+    const unsubReachedCampaigns = onSnapshot(
+      reachedCampaignsQuery,
+      (snap) => {
+        campaignBuckets.TARGET_REACHED = snap.docs.map((d) => d.data() as GroupOrder);
+        syncMergedCampaigns();
+        reachedCampaignsLoaded = true;
+        checkDone();
+      },
+      (err) => {
+        reachedCampaignsLoaded = true;
+        checkDone();
+        handleFirestoreError(err, OperationType.LIST, 'groupOrders');
+      }
+    );
+
+    const unsubFulfilledCampaigns = onSnapshot(
+      fulfilledCampaignsQuery,
+      (snap) => {
+        campaignBuckets.FULFILLED = snap.docs.map((d) => d.data() as GroupOrder);
+        syncMergedCampaigns();
+        fulfilledCampaignsLoaded = true;
+        checkDone();
+      },
+      (err) => {
+        fulfilledCampaignsLoaded = true;
+        checkDone();
+        handleFirestoreError(err, OperationType.LIST, 'groupOrders');
+      }
+    );
+
     return () => {
       unsubSocieties();
       unsubProducts();
-      unsubCampaigns();
+      unsubActiveCampaigns();
+      unsubReachedCampaigns();
+      unsubFulfilledCampaigns();
       unsubCategories();
     };
-  }, [authReady, isActiveAdminSession]);
+  }, [
+    authReady,
+    isActiveAdminSession,
+    isActiveCustomerSession,
+    customerSocietyId,
+    waitingForCustomerProfile,
+  ]);
 
   // 2. Strictly Customer-Only personal orders/transactions/deliveries listeners
   useEffect(() => {

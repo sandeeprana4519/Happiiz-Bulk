@@ -302,41 +302,47 @@ export async function seedInitialFirestoreData(): Promise<void> {
     }
   }
 
-  // 3. Products
+  // 3 & 4. Society-scoped Products and Group Orders
   const productMap = new Map<string, SeedProductInput>();
   for (const prod of INITIAL_PRODUCTS) {
     productMap.set(prod.productId, prod);
-    try {
-      await setDoc(doc(db, 'products', prod.productId), {
-        ...prod,
-        imageUrls: [prod.imageUrl],
-        barcode: '',
-        maxOrderQty: 50,
-        active: true,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `products/${prod.productId}`);
-    }
   }
 
-  // 4. Society-scoped Group Orders
   for (const soc of INITIAL_SOCIETIES) {
+    const socSlug = soc.societyId.replace('soc_', '');
     const presets = SOCIETY_CAMPAIGN_PRESETS[soc.societyId] || [];
     for (const preset of presets) {
       const product = productMap.get(preset.productId);
       if (!product) continue;
 
-      const groupOrderId = `grp_${soc.societyId.replace('soc_', '')}_${product.productId.replace('prod_', '')}`;
+      const prodSlug = product.productId.replace('prod_', '');
+      const scopedProductId = `prod_${socSlug}_${prodSlug}`;
+      const groupOrderId = `grp_${socSlug}_${prodSlug}`;
       const remainingOrders = Math.max(0, preset.targetOrders - preset.currentOrders);
+
+      try {
+        await setDoc(doc(db, 'products', scopedProductId), {
+          ...product,
+          productId: scopedProductId,
+          imageUrls: [product.imageUrl],
+          barcode: '',
+          maxOrderQty: 50,
+          societyId: soc.societyId,
+          societyName: soc.name,
+          active: true,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `products/${scopedProductId}`);
+      }
 
       try {
         await setDoc(doc(db, 'groupOrders', groupOrderId), {
           groupOrderId,
           societyId: soc.societyId,
           societyName: soc.name,
-          productId: product.productId,
+          productId: scopedProductId,
           productName: product.name,
           productImage: product.imageUrl,
           shortDescription: product.shortDescription,

@@ -454,13 +454,329 @@ export async function fetchActiveCouponByCode(code: string): Promise<Coupon | nu
   }
 }
 
+export interface AtomicOrderValidationContext {
+  activeUid: string;
+  cleanQty: number;
+  cleanName: string;
+  cleanPhone: string;
+  cleanFlat: string;
+  idempotencyKey: string;
+  groupOrderId: string;
+  normalizedCouponCode: string;
+  userProfile: UserProfile | null;
+  campaign: GroupOrder | null;
+  product: Product | null;
+  society: Society | null;
+  existingOrder: CustomerOrder | null;
+  existingTransaction: TransactionRecord | null;
+  couponData: Coupon | null;
+}
+
+export type AtomicOrderValidationOutcome =
+  | {
+      kind: 'EXISTING_ORDER';
+      result: PlaceOrderResult;
+    }
+  | {
+      kind: 'CREATE_ORDER';
+      orderId: string;
+      transactionId: string;
+      orderDoc: Omit<CustomerOrder, 'createdAt' | 'updatedAt'>;
+      transactionDoc: Omit<TransactionRecord, 'createdAt' | 'updatedAt'>;
+      campaignUpdate: {
+        currentOrders: number;
+        remainingOrders: number;
+        status: 'ACTIVE' | 'TARGET_REACHED';
+        lastOrderId: string;
+      };
+      result: PlaceOrderResult;
+    };
+
+/**
+ * Pure atomic booking validator & payload builder.
+ * Enforces idempotency (customerOrders + transactions), strict society isolation,
+ * active product/campaign checks, DB price/MRP/deliveryCharge parity, and exact totals.
+ */
+export function evaluateAtomicOrderBooking(
+  ctx: AtomicOrderValidationContext
+): AtomicOrderValidationOutcome {
+  const orderId = `ord_${ctx.idempotencyKey}`;
+  const transactionId = `txn_${ctx.idempotencyKey}`;
+
+  // 1. Safe idempotency handling: NEVER overwrite existing customerOrders or transactions
+  if (ctx.existingOrder) {
+    if (ctx.existingOrder.userId !== ctx.activeUid) {
+      throw new Error(
+        'Duplicate booking attempt detected for an existing order key. Please refresh and try again.'
+      );
+    }
+    return {
+      kind: 'EXISTING_ORDER',
+      result: {
+        orderId: ctx.existingOrder.orderId,
+        transactionId: ctx.existingOrder.transactionId,
+        totalAmount: ctx.existingOrder.totalAmount,
+        savingsAmount: ctx.existingOrder.savingsAmount,
+        discountAmount: ctx.existingOrder.discountAmount || 0,
+        deliveryCharge: ctx.existingOrder.deliveryCharge || 0,
+        couponCode: ctx.existingOrder.couponCode || '',
+        targetReached: ctx.campaign?.status === 'TARGET_REACHED',
+        workOrderId: ctx.campaign?.workOrderId || null,
+      },
+    };
+  }
+
+  if (ctx.existingTransaction) {
+    throw new Error(
+      'Duplicate booking attempt detected: a transaction already exists for this order key. Please check My Orders.'
+    );
+  }
+
+  // 2. Authoritative reference existence checks
+  if (!ctx.userProfile) {
+    throw new Error('User profile not found. Please sign in again.');
+  }
+  if (!ctx.campaign) {
+    throw new Error('This group-buying campaign is no longer available.');
+  }
+  if (!ctx.product) {
+    throw new Error('This product is no longer available in the catalog.');
+  }
+  if (!ctx.society || ctx.society.active !== true) {
+    throw new Error('This residential society is currently inactive.');
+  }
+
+  const { userProfile, campaign, product, society } = ctx;
+
+  // 3. Account access & strict society isolation across User, GroupOrder, and Product
+  if (userProfile.accountStatus === 'BLOCKED') {
+    throw new Error(
+      'Your account has been restricted by Happiiz Bulk Admin. Please contact support.'
+    );
+  }
+  const userSocietyId = (userProfile.societyId || '').trim();
+  const campaignSocietyId = (campaign.societyId || '').trim();
+  const productSocietyId = (product.societyId || '').trim();
+
+  if (!userSocietyId) {
+    throw new Error('Please select your residential society before joining a group deal.');
+  }
+  if (!campaignSocietyId || userSocietyId !== campaignSocietyId) {
+    throw new Error(
+      `Society mismatch: This campaign belongs to ${campaign.societyName}. Switch to your registered society to place an order.`
+    );
+  }
+  if (campaign.productId !== product.productId) {
+    throw new Error('Product reference mismatch for this group deal. Please refresh and try again.');
+  }
+  if (product.active !== true) {
+    throw new Error('This product is currently unavailable or inactive.');
+  }
+  if (!productSocietyId || productSocietyId !== campaignSocietyId) {
+    throw new Error(
+      'Product society mismatch: This product does not belong to your registered society.'
+    );
+  }
+
+  // 4. Campaign state & oversell protection
+  if (campaign.status !== 'ACTIVE') {
+    throw new Error('This campaign has already closed or reached its group target.');
+  }
+  const maxOrderQty = Math.floor(Number(campaign.maxOrderQty || 50));
+  if (ctx.cleanQty > maxOrderQty) {
+    throw new Error(`Maximum allowed per flat is ${maxOrderQty} units.`);
+  }
+
+  const currentOrders = Math.floor(Number(campaign.currentOrders || 0));
+  const targetOrders = Math.floor(Number(campaign.targetOrders || 1));
+  const maxCapacity = Math.floor(Number(campaign.maxCapacity || targetOrders));
+
+  const nextCurrentOrders = currentOrders + ctx.cleanQty;
+  if (nextCurrentOrders > maxCapacity) {
+    const slotsLeft = Math.max(0, maxCapacity - currentOrders);
+    throw new Error(
+      slotsLeft > 0
+        ? `Only ${slotsLeft} units left in this batch capacity. Please reduce your quantity.`
+        : 'This batch has reached maximum capacity.'
+    );
+  }
+
+  const nextRemaining = Math.max(0, targetOrders - nextCurrentOrders);
+  const targetReached = nextCurrentOrders >= targetOrders;
+  const nextStatus: 'ACTIVE' | 'TARGET_REACHED' = targetReached
+    ? 'TARGET_REACHED'
+    : 'ACTIVE';
+
+  // 5. Authoritative DB pricing parity: Product <-> GroupOrder <-> Society deliveryCharge
+  const productBulkPrice = Number(product.bulkPrice);
+  const campaignBulkPrice = Number(campaign.bulkPrice);
+  const productMrp = Number(product.mrp);
+  const campaignMrp = Number(campaign.mrp);
+
+  if (
+    !Number.isFinite(productBulkPrice) ||
+    !Number.isFinite(campaignBulkPrice) ||
+    !Number.isFinite(productMrp) ||
+    !Number.isFinite(campaignMrp) ||
+    productBulkPrice <= 0 ||
+    productMrp < productBulkPrice
+  ) {
+    throw new Error('Invalid product pricing detected. Please contact support.');
+  }
+  if (Math.abs(campaignBulkPrice - productBulkPrice) > 0.01) {
+    throw new Error(
+      'Product price mismatch detected. Please refresh the page to load the latest price.'
+    );
+  }
+  if (Math.abs(campaignMrp - productMrp) > 0.01) {
+    throw new Error(
+      'Product MRP mismatch detected. Please refresh the page to load the latest price.'
+    );
+  }
+
+  const expectedDeliveryCharge = resolveDeliveryCharge(
+    product.deliveryCharge,
+    society.deliveryCharge
+  );
+  const campaignDeliveryCharge =
+    typeof campaign.deliveryCharge === 'number' &&
+    Number.isFinite(campaign.deliveryCharge) &&
+    campaign.deliveryCharge >= 0
+      ? Math.min(10000, Math.round(campaign.deliveryCharge * 100) / 100)
+      : 0;
+
+  if (Math.abs(campaignDeliveryCharge - expectedDeliveryCharge) > 0.01) {
+    throw new Error(
+      'Delivery charge mismatch detected. Please refresh the page to load the latest fee.'
+    );
+  }
+
+  // 6. Exact subtotal, optional coupon discount, totalAmount & savingsAmount calculations
+  const unitPrice = Math.round(productBulkPrice * 100) / 100;
+  const mrpUnitPrice = Math.round(productMrp * 100) / 100;
+  const subtotal = Math.round(unitPrice * ctx.cleanQty * 100) / 100;
+  let appliedCouponCode = '';
+  let discountAmount = 0;
+
+  if (ctx.normalizedCouponCode) {
+    if (!ctx.couponData) {
+      throw new Error(`Coupon "${ctx.normalizedCouponCode}" is invalid or no longer active.`);
+    }
+    const evalResult = calculateCouponDiscount(
+      ctx.couponData,
+      subtotal,
+      campaignSocietyId
+    );
+    if (!evalResult.valid) {
+      throw new Error(evalResult.reason || 'Coupon cannot be applied to this order.');
+    }
+    appliedCouponCode = ctx.couponData.code;
+    discountAmount = Math.floor(evalResult.discount);
+  }
+
+  const deliveryCharge = expectedDeliveryCharge;
+  const rawExpectedTotal = subtotal - discountAmount + deliveryCharge;
+  const rawExpectedSavings = (mrpUnitPrice - unitPrice) * ctx.cleanQty + discountAmount;
+  const totalAmount = Math.round(rawExpectedTotal * 100) / 100;
+  const savingsAmount = Math.round(rawExpectedSavings * 100) / 100;
+
+  if (
+    !Number.isFinite(totalAmount) ||
+    totalAmount <= 0 ||
+    !Number.isFinite(savingsAmount) ||
+    savingsAmount < 0 ||
+    Math.abs(totalAmount - rawExpectedTotal) > 0.01 ||
+    Math.abs(savingsAmount - rawExpectedSavings) > 0.01
+  ) {
+    throw new Error('Order total calculation validation failed. Please refresh and try again.');
+  }
+
+  const rawCampaignImg = (campaign.productImage || '').trim();
+  const safeProductImage =
+    rawCampaignImg &&
+    rawCampaignImg.length <= 300000 &&
+    (rawCampaignImg.startsWith('/') ||
+      rawCampaignImg.startsWith('https://') ||
+      rawCampaignImg.startsWith('http://') ||
+      rawCampaignImg.startsWith('data:image/'))
+      ? rawCampaignImg
+      : '';
+
+  const orderDoc: Omit<CustomerOrder, 'createdAt' | 'updatedAt'> = {
+    orderId,
+    idempotencyKey: ctx.idempotencyKey,
+    userId: ctx.activeUid,
+    customerName: ctx.cleanName,
+    customerPhone: ctx.cleanPhone,
+    flatNumber: ctx.cleanFlat,
+    societyId: campaignSocietyId,
+    societyName: sanitizeString(campaign.societyName || society.name || 'Society', 160) || 'Society',
+    groupOrderId: ctx.groupOrderId,
+    productId: product.productId,
+    productName: sanitizeString(campaign.productName || product.name || 'Product', 160) || 'Product',
+    productImage: safeProductImage,
+    unit: sanitizeString(campaign.unit || product.unit || '1 Pack', 60) || '1 Pack',
+    quantity: ctx.cleanQty,
+    unitPrice,
+    mrpUnitPrice,
+    totalAmount,
+    savingsAmount,
+    couponCode: appliedCouponCode,
+    discountAmount,
+    deliveryCharge,
+    paymentMethod: 'COD',
+    paymentStatus: 'PENDING',
+    codCollectionStatus: 'AWAITING_DELIVERY',
+    orderStatus: 'CONFIRMED',
+    transactionId,
+  };
+
+  const transactionDoc: Omit<TransactionRecord, 'createdAt' | 'updatedAt'> = {
+    transactionId,
+    orderId,
+    userId: ctx.activeUid,
+    societyId: campaignSocietyId,
+    totalAmount,
+    paymentMethod: 'COD',
+    paymentStatus: 'PENDING',
+    codCollectionStatus: 'AWAITING_DELIVERY',
+    collectedBy: '',
+  };
+
+  return {
+    kind: 'CREATE_ORDER',
+    orderId,
+    transactionId,
+    orderDoc,
+    transactionDoc,
+    campaignUpdate: {
+      currentOrders: nextCurrentOrders,
+      remainingOrders: nextRemaining,
+      status: nextStatus,
+      lastOrderId: orderId,
+    },
+    result: {
+      orderId,
+      transactionId,
+      totalAmount,
+      savingsAmount,
+      discountAmount,
+      deliveryCharge,
+      couponCode: appliedCouponCode,
+      targetReached,
+      workOrderId: null,
+    },
+  };
+}
+
 /**
  * Atomic, idempotent group-buying booking transaction.
- * - Reads authoritative campaign price, societyId, status, and capacity inside the transaction
+ * - Reads authoritative user, campaign, product, society, existing order, and existing transaction inside the transaction
  * - Never trusts client-passed pricing or order counts
- * - Verifies customer's society matches campaign's society
+ * - Verifies customer's society matches campaign's society AND product's society
+ * - Verifies product is active and price, MRP, deliveryCharge, totals, and savings match DB
+ * - Returns existing order safely on idempotent retry without overwriting documents or double-incrementing counters
  * - Creates customerOrder + COD transaction + increments groupOrder atomically
- * - Triggers deterministic PENDING Work Order when campaign reaches target (admin/server foundation)
  */
 export async function placeGroupOrderTransaction(
   input: PlaceOrderInput
@@ -485,13 +801,21 @@ export async function placeGroupOrderTransaction(
     throw new Error('Please enter your name for delivery verification.');
   }
 
+  const cleanIdempotencyKey = sanitizeString(input.idempotencyKey || '', 100);
+  if (
+    cleanIdempotencyKey.length < 8 ||
+    !SCHEMA_LIMITS.ID_PATTERN.test(cleanIdempotencyKey)
+  ) {
+    throw new Error('Invalid order reference key. Please refresh and try again.');
+  }
+
   const activeUid = auth.currentUser?.uid || input.userId;
   if (!activeUid || activeUid !== input.userId) {
     throw new Error('Your login session has expired. Please sign in again to place your order.');
   }
 
-  const orderId = `ord_${input.idempotencyKey}`;
-  const transactionId = `txn_${input.idempotencyKey}`;
+  const orderId = `ord_${cleanIdempotencyKey}`;
+  const transactionId = `txn_${cleanIdempotencyKey}`;
 
   const userRef = doc(db, 'users', activeUid);
   const campaignRef = doc(db, 'groupOrders', input.groupOrderId);
@@ -509,166 +833,129 @@ export async function placeGroupOrderTransaction(
           ? doc(db, 'coupons', normalizedCouponCode)
           : null;
 
-      // 1. Read authoritative user profile, group campaign & optional coupon inside transaction
+      // 1. Read user profile, group campaign, existing customerOrder, existing transaction & optional coupon
       failingPath = `users/${activeUid} + groupOrders/${input.groupOrderId}`;
-      const [userSnap, campaignSnap, couponSnap] = await Promise.all([
-        tx.get(userRef),
-        tx.get(campaignRef),
-        couponRef ? tx.get(couponRef) : Promise.resolve(null),
-      ]);
+      const [userSnap, campaignSnap, existingOrderSnap, existingTxnSnap, couponSnap] =
+        await Promise.all([
+          tx.get(userRef),
+          tx.get(campaignRef),
+          tx.get(orderRef),
+          tx.get(txnRef),
+          couponRef ? tx.get(couponRef) : Promise.resolve(null),
+        ]);
 
-      if (!userSnap.exists()) {
-        throw new Error('User profile not found. Please sign in again.');
-      }
-      if (!campaignSnap.exists()) {
-        throw new Error('This group-buying campaign is no longer available.');
-      }
+      const existingOrder = existingOrderSnap.exists()
+        ? (existingOrderSnap.data() as CustomerOrder)
+        : null;
+      const existingTransaction = existingTxnSnap.exists()
+        ? (existingTxnSnap.data() as TransactionRecord)
+        : null;
+      const userProfile = userSnap.exists()
+        ? (userSnap.data() as UserProfile)
+        : null;
+      const campaign = campaignSnap.exists()
+        ? (campaignSnap.data() as GroupOrder)
+        : null;
+      const couponData =
+        couponSnap && couponSnap.exists() ? (couponSnap.data() as Coupon) : null;
 
-      const userProfile = userSnap.data() as UserProfile;
-      const campaign = campaignSnap.data() as GroupOrder;
-
-      // 2. Account access & society isolation check
-      if (userProfile.accountStatus === 'BLOCKED') {
-        throw new Error(
-          'Your account has been restricted by Happiiz Bulk Admin. Please contact support.'
-        );
-      }
-      if (!userProfile.societyId) {
-        throw new Error('Please select your residential society before joining a group deal.');
-      }
-      if (userProfile.societyId !== campaign.societyId) {
-        throw new Error(
-          `Society mismatch: This campaign belongs to ${campaign.societyName}. Switch to your registered society to place an order.`
-        );
-      }
-
-      // 3. Campaign state & oversell protection
-      if (campaign.status !== 'ACTIVE') {
-        throw new Error('This campaign has already closed or reached its group target.');
-      }
-      const maxOrderQty = Math.floor(Number(campaign.maxOrderQty || 50));
-      if (cleanQty > maxOrderQty) {
-        throw new Error(`Maximum allowed per flat is ${maxOrderQty} units.`);
-      }
-
-      const currentOrders = Math.floor(Number(campaign.currentOrders || 0));
-      const targetOrders = Math.floor(Number(campaign.targetOrders || 1));
-      const maxCapacity = Math.floor(Number(campaign.maxCapacity || targetOrders));
-
-      const nextCurrentOrders = currentOrders + cleanQty;
-      if (nextCurrentOrders > maxCapacity) {
-        const slotsLeft = Math.max(0, maxCapacity - currentOrders);
-        throw new Error(
-          slotsLeft > 0
-            ? `Only ${slotsLeft} units left in this batch capacity. Please reduce your quantity.`
-            : 'This batch has reached maximum capacity.'
-        );
-      }
-
-      const nextRemaining = Math.max(0, targetOrders - nextCurrentOrders);
-      const targetReached = nextCurrentOrders >= targetOrders;
-      const nextStatus = targetReached ? 'TARGET_REACHED' : 'ACTIVE';
-
-      // 4. Authoritative pricing & optional coupon discount computed from Firestore
-      const unitPrice = Number(campaign.bulkPrice);
-      const mrpUnitPrice = Number(campaign.mrp);
-      const subtotal = unitPrice * cleanQty;
-      let appliedCouponCode = '';
-      let discountAmount = 0;
-
-      if (normalizedCouponCode) {
-        if (!couponSnap || !couponSnap.exists()) {
-          throw new Error(`Coupon "${normalizedCouponCode}" is invalid or no longer active.`);
+      // Short-circuit duplicate idempotency check before extra reads
+      if (existingOrder || existingTransaction) {
+        const dupOutcome = evaluateAtomicOrderBooking({
+          activeUid,
+          cleanQty,
+          cleanName,
+          cleanPhone,
+          cleanFlat,
+          idempotencyKey: cleanIdempotencyKey,
+          groupOrderId: input.groupOrderId,
+          normalizedCouponCode,
+          userProfile,
+          campaign,
+          product: null,
+          society: null,
+          existingOrder,
+          existingTransaction,
+          couponData,
+        });
+        if (dupOutcome.kind === 'EXISTING_ORDER') {
+          return dupOutcome.result;
         }
-        const couponData = couponSnap.data() as Coupon;
-        const evalResult = calculateCouponDiscount(couponData, subtotal, campaign.societyId);
-        if (!evalResult.valid) {
-          throw new Error(evalResult.reason || 'Coupon cannot be applied to this order.');
-        }
-        appliedCouponCode = couponData.code;
-        discountAmount = Math.floor(evalResult.discount);
       }
 
-      const deliveryCharge = Math.max(
-        0,
-        Math.min(10000, Math.round(Number(campaign.deliveryCharge || 0) * 100) / 100)
-      );
-      const totalAmount =
-        Math.round((subtotal - discountAmount + deliveryCharge) * 100) / 100;
-      const savingsAmount =
-        Math.round(((mrpUnitPrice - unitPrice) * cleanQty + discountAmount) * 100) / 100;
+      // 2. Read authoritative product & society references BEFORE any transaction writes
+      let product: Product | null = null;
+      let society: Society | null = null;
+      if (campaign?.productId && campaign?.societyId) {
+        failingPath = `products/${campaign.productId} + societies/${campaign.societyId}`;
+        const [productSnap, societySnap] = await Promise.all([
+          tx.get(doc(db, 'products', campaign.productId)),
+          tx.get(doc(db, 'societies', campaign.societyId)),
+        ]);
+        product = productSnap.exists() ? (productSnap.data() as Product) : null;
+        society = societySnap.exists() ? (societySnap.data() as Society) : null;
+      }
 
-      // 5. Atomic writes: CustomerOrder + COD Transaction + GroupOrder Counter
-      failingPath = `customerOrders/${orderId}`;
-      tx.set(orderRef, {
-        orderId,
-        idempotencyKey: input.idempotencyKey,
-        userId: activeUid,
-        customerName: cleanName,
-        customerPhone: cleanPhone,
-        flatNumber: cleanFlat,
-        societyId: campaign.societyId,
-        societyName: campaign.societyName,
+      // 3. Validate all references, society isolation, active flags, DB pricing & exact totals
+      const outcome = evaluateAtomicOrderBooking({
+        activeUid,
+        cleanQty,
+        cleanName,
+        cleanPhone,
+        cleanFlat,
+        idempotencyKey: cleanIdempotencyKey,
         groupOrderId: input.groupOrderId,
-        productId: campaign.productId,
-        productName: campaign.productName,
-        productImage: campaign.productImage || '',
-        unit: campaign.unit,
-        quantity: cleanQty,
-        unitPrice,
-        mrpUnitPrice,
-        totalAmount,
-        savingsAmount,
-        couponCode: appliedCouponCode,
-        discountAmount,
-        deliveryCharge,
-        paymentMethod: 'COD',
-        paymentStatus: 'PENDING',
-        codCollectionStatus: 'AWAITING_DELIVERY',
-        orderStatus: 'CONFIRMED',
-        transactionId,
+        normalizedCouponCode,
+        userProfile,
+        campaign,
+        product,
+        society,
+        existingOrder,
+        existingTransaction,
+        couponData,
+      });
+
+      if (outcome.kind === 'EXISTING_ORDER') {
+        return outcome.result;
+      }
+
+      // 4. Atomic writes (create-only for customerOrders & transactions; atomic increment on groupOrders)
+      failingPath = `customerOrders/${outcome.orderId}`;
+      tx.set(orderRef, {
+        ...outcome.orderDoc,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
 
+      failingPath = `transactions/${outcome.transactionId}`;
       tx.set(txnRef, {
-        transactionId,
-        orderId,
-        userId: activeUid,
-        societyId: campaign.societyId,
-        totalAmount,
-        paymentMethod: 'COD',
-        paymentStatus: 'PENDING',
-        codCollectionStatus: 'AWAITING_DELIVERY',
-        collectedBy: '',
+        ...outcome.transactionDoc,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
 
+      failingPath = `groupOrders/${input.groupOrderId}`;
       tx.update(campaignRef, {
-        currentOrders: nextCurrentOrders,
-        remainingOrders: nextRemaining,
-        status: nextStatus,
-        lastOrderId: orderId,
+        ...outcome.campaignUpdate,
         updatedAt: serverTimestamp(),
       });
 
-      return {
-        orderId,
-        transactionId,
-        totalAmount,
-        savingsAmount,
-        discountAmount,
-        deliveryCharge,
-        couponCode: appliedCouponCode,
-        targetReached,
-        workOrderId: null,
-      };
+      return outcome.result;
     });
   } catch (error) {
     if (
       error instanceof Error &&
       (error.message.includes('Society mismatch') ||
+        error.message.includes('Product society mismatch') ||
+        error.message.includes('Product reference mismatch') ||
+        error.message.includes('Product price mismatch') ||
+        error.message.includes('Product MRP mismatch') ||
+        error.message.includes('Delivery charge mismatch') ||
+        error.message.includes('Invalid product pricing') ||
+        error.message.includes('Order total calculation') ||
+        error.message.includes('Duplicate booking attempt') ||
+        error.message.includes('This product is') ||
+        error.message.includes('residential society is currently inactive') ||
         error.message.includes('Maximum allowed') ||
         error.message.includes('This campaign') ||
         error.message.includes('Only ') ||

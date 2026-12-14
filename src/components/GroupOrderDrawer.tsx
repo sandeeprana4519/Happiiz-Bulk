@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CalendarClock,
@@ -60,6 +60,7 @@ export function GroupOrderDrawer({
     generateIdempotencyKey()
   );
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<{
     result: PlaceOrderResult;
@@ -78,6 +79,7 @@ export function GroupOrderDrawer({
       setReceipt(null);
       setImgFailed(false);
       setActiveImgIndex(0);
+      submittingRef.current = false;
       setIdempotencyKey(generateIdempotencyKey());
     }
   }, [campaign?.groupOrderId]);
@@ -171,7 +173,7 @@ export function GroupOrderDrawer({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!firebaseUser) return;
+    if (!firebaseUser || submittingRef.current || receipt) return;
 
     if (isPhoneMissing) {
       setError(
@@ -180,6 +182,7 @@ export function GroupOrderDrawer({
       return;
     }
 
+    submittingRef.current = true;
     setSubmitting(true);
     setError(null);
 
@@ -219,6 +222,7 @@ export function GroupOrderDrawer({
       }
       setError(friendly);
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };

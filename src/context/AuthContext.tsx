@@ -159,9 +159,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         unsubscribeProfile = null;
       }
 
-      setFirebaseUser(user);
-
       if (!user) {
+        setFirebaseUser(null);
         setProfile(null);
         setAdminProfile(null);
         setIsAdmin(false);
@@ -169,6 +168,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setAuthReady(true);
         return;
       }
+
+      // Hold listeners until role & /users/{uid} (or /admins/{uid}) profile finish loading
+      setAuthReady(false);
+      setFirebaseUser(user);
+      setProfile(null);
+      setAdminProfile(null);
+      setIsAdmin(false);
 
       const isAdminEmail =
         (user.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
