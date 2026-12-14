@@ -27,8 +27,8 @@ import {
   db,
   googleProvider,
   handleFirestoreError,
+  isSuperAdminUid,
   OperationType,
-  SUPER_ADMIN_UID,
   type FirebaseConnectivityStatus,
 } from '../lib/firebase';
 import { seedInitialFirestoreData } from '../lib/seedData';
@@ -176,24 +176,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAdminProfile(null);
       setIsAdmin(false);
 
-      const isAdminEmail =
-        (user.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
-      const isSuperAdmin =
-        isAdminEmail && (user.uid === SUPER_ADMIN_UID || user.emailVerified);
-
-      if (isAdminEmail && !isSuperAdmin) {
-        setNeedsEmailVerification(true);
-        setIsAdmin(false);
-        setProfile(null);
-        setAdminProfile(null);
-        setAuthReady(true);
-        return;
-      }
-
       setNeedsEmailVerification(false);
 
       try {
-        const adminStatus = await checkIsAdminUser(user);
+        const adminStatus = isSuperAdminUid(user.uid) && (await checkIsAdminUser(user));
         setIsAdmin(adminStatus);
 
         if (adminStatus) {

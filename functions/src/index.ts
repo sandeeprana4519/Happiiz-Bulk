@@ -8,37 +8,58 @@ initializeApp();
 const DATABASE_ID = process.env.FIRESTORE_DATABASE_ID || 'ai-studio-4ed460ab-3948-4c56-9863-0e49deebf109';
 const db = getFirestore(DATABASE_ID);
 
+const SUPER_ADMIN_UID = '36tauCYx6bT2NkeHjiZKjo3szu73';
 const ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
 const PHONE_PATTERN = /^[0-9+\-\s]{6,20}$/;
+
+function hasExplicitDeliveryCharge(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value >= 0 &&
+    value <= 10000
+  );
+}
+
+function resolveDeliveryCharge(
+  productDeliveryCharge: unknown,
+  societyDeliveryCharge: unknown
+): number {
+  if (hasExplicitDeliveryCharge(productDeliveryCharge)) {
+    return Math.min(10000, Math.round(productDeliveryCharge * 100) / 100);
+  }
+  if (hasExplicitDeliveryCharge(societyDeliveryCharge)) {
+    return Math.min(10000, Math.round(societyDeliveryCharge * 100) / 100);
+  }
+  return 0;
+}
 
 function assertAuthenticated(auth: { uid: string; token?: { email?: string; email_verified?: boolean } } | undefined) {
   if (!auth || !auth.uid) {
     throw new HttpsError('unauthenticated', 'Authentication required.');
   }
-  if (!auth.token?.email_verified) {
-    throw new HttpsError('permission-denied', 'Verified email address required.');
-  }
   return auth;
 }
 
-async function assertAdmin(auth: { uid: string; token?: { email?: string; email_verified?: boolean } } | undefined) {
-  const verified = assertAuthenticated(auth);
-  const adminSnap = await db.doc(`admins/${verified.uid}`).get();
-  const isBootstrapped = verified.token?.email === 'sandeeprana4139@gmail.com';
-  if (!adminSnap.exists && !isBootstrapped) {
-    throw new HttpsError('permission-denied', 'Authorized operations admin privileges required.');
+function assertAdmin(auth: { uid: string; token?: { email?: string; email_verified?: boolean } } | undefined) {
+  const caller = assertAuthenticated(auth);
+  if (caller.uid !== SUPER_ADMIN_UID) {
+    throw new HttpsError('permission-denied', 'Authorized Super Admin UID required.');
   }
-  return verified;
+  return caller;
 }
 
 /**
  * 1. placeGroupOrder
  * Server-authoritative, idempotent group-buying booking with Firestore transactions,
- * society isolation, price calculation, oversell protection, COD ledger creation,
- * and automatic PENDING Purchase Work Order foundation when target is reached.
+ * society isolation, price & deliveryCharge calculation, oversell protection,
+ * COD ledger creation, and automatic PENDING Purchase Work Order foundation when target is reached.
  */
 export const placeGroupOrder = onCall({ region: 'asia-south1' }, async (request) => {
   const auth = assertAuthenticated(request.auth);
+  if (auth.uid === SUPER_ADMIN_UID) {
+    throw new HttpsError('permission-denied', 'Super Admin cannot place customer orders.');
+  }
   const data = (request.data || {}) as Record<string, unknown>;
 
   const groupOrderId = typeof data.groupOrderId === 'string' ? data.groupOrderId.trim() : '';
@@ -76,9 +97,13 @@ export const placeGroupOrder = onCall({ region: 'asia-south1' }, async (request)
     const existingOrderSnap = await tx.get(orderRef);
     if (existingOrderSnap.exists) {
       const existing = existingOrderSnap.data()!;
+      if (existing.userId !== auth.uid) {
+        throw new HttpsError('permission-denied', 'Duplicate order key belongs to another account.');
+      }
       return {
         orderId: existing.orderId,
         transactionId: existing.transactionId,
+        deliveryCharge: existing.deliveryCharge ?? 0,
         totalAmount: existing.totalAmount,
         savingsAmount: existing.savingsAmount,
         idempotentReplay: true,
@@ -99,18 +124,32 @@ export const placeGroupOrder = onCall({ region: 'asia-south1' }, async (request)
     }
 
     const userDoc = userSnap.data()!;
+    if (userDoc.accountStatus === 'BLOCKED') {
+      throw new HttpsError('permission-denied', 'Customer account is blocked.');
+    }
     const campaign = campaignSnap.data()!;
     const productRef = db.doc(`products/${campaign.productId}`);
-    const productSnap = await tx.get(productRef);
+    const societyRef = db.doc(`societies/${campaign.societyId}`);
+    const [productSnap, societySnap] = await Promise.all([
+      tx.get(productRef),
+      tx.get(societyRef),
+    ]);
 
     if (!productSnap.exists || !productSnap.data()?.active) {
       throw new HttpsError('failed-precondition', 'Product is currently inactive.');
     }
+    if (!societySnap.exists || !societySnap.data()?.active) {
+      throw new HttpsError('failed-precondition', 'Residential society is currently inactive.');
+    }
     const product = productSnap.data()!;
+    const society = societySnap.data()!;
 
-    // Society isolation
+    // Society isolation across user, campaign, and product
     if (!userDoc.societyId || userDoc.societyId !== campaign.societyId) {
       throw new HttpsError('permission-denied', 'Cannot join a group campaign outside your registered society.');
+    }
+    if (!product.societyId || product.societyId !== campaign.societyId) {
+      throw new HttpsError('permission-denied', 'Product does not belong to the campaign society.');
     }
 
     if (campaign.status !== 'ACTIVE') {
@@ -130,11 +169,12 @@ export const placeGroupOrder = onCall({ region: 'asia-south1' }, async (request)
       throw new HttpsError('resource-exhausted', 'Group campaign capacity exceeded.');
     }
 
-    // Authoritative server-side pricing
-    const unitPrice = Number(campaign.bulkPrice);
-    const mrpUnitPrice = Number(campaign.mrp);
-    const totalAmount = unitPrice * quantity;
-    const savingsAmount = (mrpUnitPrice - unitPrice) * quantity;
+    // Authoritative server-side pricing & deliveryCharge precedence (Product explicit >=0 > Society >=0 > 0)
+    const unitPrice = Math.round(Number(product.bulkPrice) * 100) / 100;
+    const mrpUnitPrice = Math.round(Number(product.mrp) * 100) / 100;
+    const deliveryCharge = resolveDeliveryCharge(product.deliveryCharge, society.deliveryCharge);
+    const totalAmount = Math.round((unitPrice * quantity + deliveryCharge) * 100) / 100;
+    const savingsAmount = Math.round((mrpUnitPrice - unitPrice) * quantity * 100) / 100;
     const remainingOrders = Math.max(0, campaign.targetOrders - nextOrders);
     const targetReached = nextOrders >= campaign.targetOrders;
     const nextStatus = targetReached ? 'TARGET_REACHED' : 'ACTIVE';
@@ -156,6 +196,9 @@ export const placeGroupOrder = onCall({ region: 'asia-south1' }, async (request)
       quantity,
       unitPrice,
       mrpUnitPrice,
+      deliveryCharge,
+      discountAmount: 0,
+      couponCode: '',
       totalAmount,
       savingsAmount,
       paymentMethod: 'COD',
@@ -219,6 +262,7 @@ export const placeGroupOrder = onCall({ region: 'asia-south1' }, async (request)
     return {
       orderId,
       transactionId,
+      deliveryCharge,
       totalAmount,
       savingsAmount,
       targetReached,
@@ -348,7 +392,7 @@ export const onGroupOrderTargetReached = onDocumentUpdated(
  * Admin-only callable to confirm doorstep delivery & COD cash collection.
  */
 export const confirmCodDelivery = onCall({ region: 'asia-south1' }, async (request) => {
-  const admin = await assertAdmin(request.auth);
+  const admin = assertAdmin(request.auth);
   const orderId = typeof request.data?.orderId === 'string' ? request.data.orderId.trim() : '';
   const collectorName =
     typeof request.data?.collectorName === 'string'

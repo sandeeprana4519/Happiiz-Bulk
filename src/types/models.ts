@@ -91,7 +91,7 @@ export interface AdminProfile {
   uid: string;
   email: string;
   displayName: string;
-  role: 'SUPER_ADMIN' | 'OPS_ADMIN';
+  role: 'SUPER_ADMIN';
   phone?: string;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
@@ -109,7 +109,7 @@ export interface Society {
   totalTowers: number;
   totalUnits: number;
   deliverySchedule: string;
-  deliveryCharge?: number;
+  deliveryCharge?: number | null;
   mapLocationUrl: string;
   active: boolean;
   createdAt: Timestamp | null;
@@ -133,7 +133,7 @@ export interface Product {
   minGroupTarget: number;
   maxOrderQty: number;
   availableStock: number;
-  deliveryCharge?: number;
+  deliveryCharge?: number | null;
   unit: string;
   societyId?: string;
   societyName?: string;

@@ -20,6 +20,7 @@ import { useAuth } from '../context/AuthContext';
 import {
   downloadPaymentsReportCsv,
   getSocietyGoogleMapsUrl,
+  hasExplicitDeliveryCharge,
 } from '../services/bulkService';
 import {
   exportDeliveryDispatchPdf,
@@ -111,8 +112,8 @@ export function OperationsView({
     ).length;
     const activeSocietiesCount = societies.filter((s) => s.active).length;
     const configuredDeliveryRules =
-      products.filter((p) => (p.deliveryCharge || 0) > 0).length +
-      societies.filter((s) => (s.deliveryCharge || 0) > 0).length;
+      products.filter((p) => hasExplicitDeliveryCharge(p.deliveryCharge)).length +
+      societies.filter((s) => hasExplicitDeliveryCharge(s.deliveryCharge) && s.deliveryCharge > 0).length;
 
     return {
       collectedRevenue,

@@ -19,6 +19,7 @@ import type { ResolvedSiteSettings } from '../lib/defaultSiteSettings';
 import {
   generateIdempotencyKey,
   placeGroupOrderTransaction,
+  resolveDeliveryCharge,
   type PlaceOrderResult,
 } from '../services/bulkService';
 import {
@@ -132,10 +133,9 @@ export function GroupOrderDrawer({
   );
   const unitSavings = Math.max(0, campaign.mrp - campaign.bulkPrice);
   const lineSubtotal = campaign.bulkPrice * quantity;
-  const deliveryCharge = Math.max(
-    0,
-    Math.round(Number(campaign.deliveryCharge || 0) * 100) / 100
-  );
+  const deliveryCharge = product
+    ? resolveDeliveryCharge(product.deliveryCharge, selectedSociety?.deliveryCharge)
+    : resolveDeliveryCharge(campaign.deliveryCharge, selectedSociety?.deliveryCharge);
   const lineTotal =
     Math.round((lineSubtotal + deliveryCharge) * 100) / 100;
   const lineSavings = Math.round(unitSavings * quantity * 100) / 100;

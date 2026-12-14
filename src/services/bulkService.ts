@@ -22,11 +22,10 @@ import {
 } from 'firebase/firestore';
 import {
   auth,
-  BOOTSTRAPPED_ADMIN_EMAIL,
   db,
   handleFirestoreError,
+  isSuperAdminUid,
   OperationType,
-  SUPER_ADMIN_UID,
 } from '../lib/firebase';
 import { resolveSiteSettings } from '../lib/defaultSiteSettings';
 import {
@@ -73,11 +72,7 @@ export function generateIdempotencyKey(): string {
 
 export async function checkIsAdminUser(firebaseUser: User | null): Promise<boolean> {
   if (!firebaseUser) return false;
-  const emailMatch =
-    (firebaseUser.email || '').toLowerCase() ===
-    BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
-  if (!emailMatch) return false;
-  return firebaseUser.uid === SUPER_ADMIN_UID || firebaseUser.emailVerified;
+  return isSuperAdminUid(firebaseUser.uid);
 }
 
 export async function ensureAdminProfile(firebaseUser: User): Promise<AdminProfile> {
@@ -94,7 +89,7 @@ export async function ensureAdminProfile(firebaseUser: User): Promise<AdminProfi
 
     if (existingSnap.exists()) {
       const data = existingSnap.data() as Partial<AdminProfile>;
-      if (data.displayName && data.role && data.updatedAt) {
+      if (data.displayName && data.role === 'SUPER_ADMIN' && data.updatedAt) {
         if (email && data.email && data.email.toLowerCase() !== email.toLowerCase()) {
           await updateDoc(adminRef, {
             email,
@@ -105,12 +100,12 @@ export async function ensureAdminProfile(firebaseUser: User): Promise<AdminProfi
         }
         return data as AdminProfile;
       }
-      // Upgrade legacy admin doc cleanly
+      // Upgrade legacy admin doc cleanly to SUPER_ADMIN
       await setDoc(adminRef, {
         uid: firebaseUser.uid,
         email,
         displayName: data.displayName || displayName,
-        role: data.role || 'SUPER_ADMIN',
+        role: 'SUPER_ADMIN',
         createdAt: data.createdAt || serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -375,17 +370,26 @@ export interface PlaceOrderResult {
   workOrderId: string | null;
 }
 
+export function hasExplicitDeliveryCharge(
+  value?: number | null
+): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value >= 0 &&
+    value <= 10000
+  );
+}
+
 export function resolveDeliveryCharge(
-  productDeliveryCharge?: number,
-  societyDeliveryCharge?: number
+  productDeliveryCharge?: number | null,
+  societyDeliveryCharge?: number | null
 ): number {
-  const prodFee = Number(productDeliveryCharge || 0);
-  if (Number.isFinite(prodFee) && prodFee > 0) {
-    return Math.min(10000, Math.round(prodFee * 100) / 100);
+  if (hasExplicitDeliveryCharge(productDeliveryCharge)) {
+    return Math.min(10000, Math.round(productDeliveryCharge * 100) / 100);
   }
-  const socFee = Number(societyDeliveryCharge || 0);
-  if (Number.isFinite(socFee) && socFee > 0) {
-    return Math.min(10000, Math.round(socFee * 100) / 100);
+  if (hasExplicitDeliveryCharge(societyDeliveryCharge)) {
+    return Math.min(10000, Math.round(societyDeliveryCharge * 100) / 100);
   }
   return 0;
 }
@@ -638,18 +642,6 @@ export function evaluateAtomicOrderBooking(
     product.deliveryCharge,
     society.deliveryCharge
   );
-  const campaignDeliveryCharge =
-    typeof campaign.deliveryCharge === 'number' &&
-    Number.isFinite(campaign.deliveryCharge) &&
-    campaign.deliveryCharge >= 0
-      ? Math.min(10000, Math.round(campaign.deliveryCharge * 100) / 100)
-      : 0;
-
-  if (Math.abs(campaignDeliveryCharge - expectedDeliveryCharge) > 0.01) {
-    throw new Error(
-      'Delivery charge mismatch detected. Please refresh the page to load the latest fee.'
-    );
-  }
 
   // 6. Exact subtotal, optional coupon discount, totalAmount & savingsAmount calculations
   const unitPrice = Math.round(productBulkPrice * 100) / 100;
@@ -1720,7 +1712,7 @@ export interface CreateProductInput {
   minGroupTarget: number;
   maxOrderQty?: number;
   availableStock: number;
-  deliveryCharge?: number;
+  deliveryCharge?: number | null;
   societyId: string;
   societyName?: string;
   active: boolean;
@@ -1921,6 +1913,9 @@ export async function updateProductFullAdmin(
   const availableStock = Math.floor(Number(updates.availableStock));
 
   if (cleanName.length < 2) throw new Error('Product name must be at least 2 characters.');
+  if (!cleanSocietyId) {
+    throw new Error('Please select which society this product is listed for.');
+  }
   if (cleanCategory.length < 2) throw new Error('Please select or create a valid category.');
   if (cleanShortDesc.length < 2) {
     throw new Error('Short description is required (at least 2 characters).');
@@ -1943,29 +1938,53 @@ export async function updateProductFullAdmin(
     SCHEMA_LIMITS.UNIT_MAX
   );
   const path = `products/${productId}`;
+  const productUpdatePayload: Record<string, unknown> = {
+    name: cleanName,
+    imageUrl: cleanImage,
+    imageUrls: cleanImages,
+    barcode: cleanBarcode,
+    shortDescription: cleanShortDesc,
+    description: cleanDesc,
+    category: cleanCategory,
+    dietaryType,
+    unitType,
+    packQuantity,
+    mrp,
+    bulkPrice,
+    minGroupTarget,
+    maxOrderQty,
+    availableStock: Math.max(0, availableStock),
+    unit: formattedUnit,
+    societyId: cleanSocietyId,
+    societyName: cleanSocietyName,
+    active: Boolean(updates.active),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (updates.deliveryCharge === null) {
+    productUpdatePayload.deliveryCharge = deleteField();
+  } else if (hasExplicitDeliveryCharge(updates.deliveryCharge)) {
+    productUpdatePayload.deliveryCharge = Math.min(
+      10000,
+      Math.round(updates.deliveryCharge * 100) / 100
+    );
+  }
+
+  let effectiveProductDeliveryCharge: number | null | undefined = updates.deliveryCharge;
+  if (effectiveProductDeliveryCharge === undefined) {
+    try {
+      const existingProdSnap = await getDoc(doc(db, 'products', productId));
+      if (existingProdSnap.exists()) {
+        const existingProd = existingProdSnap.data() as Partial<Product>;
+        effectiveProductDeliveryCharge = existingProd.deliveryCharge;
+      }
+    } catch {
+      effectiveProductDeliveryCharge = undefined;
+    }
+  }
+
   try {
-    await updateDoc(doc(db, 'products', productId), {
-      name: cleanName,
-      imageUrl: cleanImage,
-      imageUrls: cleanImages,
-      barcode: cleanBarcode,
-      shortDescription: cleanShortDesc,
-      description: cleanDesc,
-      category: cleanCategory,
-      dietaryType,
-      unitType,
-      packQuantity,
-      mrp,
-      bulkPrice,
-      minGroupTarget,
-      maxOrderQty,
-      availableStock: Math.max(0, availableStock),
-      unit: formattedUnit,
-      societyId: cleanSocietyId,
-      societyName: cleanSocietyName,
-      active: Boolean(updates.active),
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(doc(db, 'products', productId), productUpdatePayload);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -2012,6 +2031,11 @@ export async function updateProductFullAdmin(
             : 'ACTIVE'
           : targetCamp.status;
 
+      const resolvedCampaignFee = resolveDeliveryCharge(
+        effectiveProductDeliveryCharge,
+        targetSociety?.deliveryCharge
+      );
+
       try {
         await updateDoc(doc(db, 'groupOrders', targetCamp.groupOrderId), {
           societyName: cleanSocietyName || targetCamp.societyName,
@@ -2023,6 +2047,7 @@ export async function updateProductFullAdmin(
           unit: formattedUnit,
           mrp,
           bulkPrice,
+          deliveryCharge: resolvedCampaignFee,
           targetOrders: nextTarget,
           remainingOrders: nextRemaining,
           maxCapacity: nextMaxCapacity,
@@ -2054,6 +2079,9 @@ export async function updateProductFullAdmin(
           minGroupTarget,
           maxOrderQty,
           availableStock: Math.max(0, availableStock),
+          ...(hasExplicitDeliveryCharge(effectiveProductDeliveryCharge)
+            ? { deliveryCharge: effectiveProductDeliveryCharge }
+            : {}),
           unit: formattedUnit,
           societyId: cleanSocietyId,
           societyName: cleanSocietyName,
@@ -2736,19 +2764,23 @@ export async function sendAdminPasswordResetEmail(email: string): Promise<void> 
 
 export async function updateSocietyDeliveryChargeAdmin(
   societyId: string,
-  deliveryCharge: number,
+  deliveryCharge: number | null,
   products: Product[],
   campaigns: GroupOrder[]
 ): Promise<number> {
-  const cleanFee = Math.round(Number(deliveryCharge || 0) * 100) / 100;
-  if (!Number.isFinite(cleanFee) || cleanFee < 0 || cleanFee > 10000) {
-    throw new Error('Delivery charge must be between ₹0 and ₹10,000.');
+  let cleanFee: number | null = null;
+  if (deliveryCharge !== null) {
+    const rounded = Math.round(Number(deliveryCharge) * 100) / 100;
+    if (!Number.isFinite(rounded) || rounded < 0 || rounded > 10000) {
+      throw new Error('Delivery charge must be between ₹0 and ₹10,000.');
+    }
+    cleanFee = rounded;
   }
 
   const path = `societies/${societyId}`;
   try {
     await updateDoc(doc(db, 'societies', societyId), {
-      deliveryCharge: cleanFee,
+      deliveryCharge: cleanFee === null ? deleteField() : cleanFee,
       updatedAt: serverTimestamp(),
     });
 
@@ -2770,19 +2802,23 @@ export async function updateSocietyDeliveryChargeAdmin(
 
 export async function updateProductDeliveryChargeAdmin(
   productId: string,
-  deliveryCharge: number,
+  deliveryCharge: number | null,
   societies: Society[],
   campaigns: GroupOrder[]
 ): Promise<number> {
-  const cleanFee = Math.round(Number(deliveryCharge || 0) * 100) / 100;
-  if (!Number.isFinite(cleanFee) || cleanFee < 0 || cleanFee > 10000) {
-    throw new Error('Delivery charge must be between ₹0 and ₹10,000.');
+  let cleanFee: number | null = null;
+  if (deliveryCharge !== null) {
+    const rounded = Math.round(Number(deliveryCharge) * 100) / 100;
+    if (!Number.isFinite(rounded) || rounded < 0 || rounded > 10000) {
+      throw new Error('Delivery charge must be between ₹0 and ₹10,000.');
+    }
+    cleanFee = rounded;
   }
 
   const path = `products/${productId}`;
   try {
     await updateDoc(doc(db, 'products', productId), {
-      deliveryCharge: cleanFee,
+      deliveryCharge: cleanFee === null ? deleteField() : cleanFee,
       updatedAt: serverTimestamp(),
     });
 

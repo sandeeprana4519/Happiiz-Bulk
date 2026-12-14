@@ -22,6 +22,10 @@ import firebaseConfig from '../../firebase-applet-config.json';
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'sandeeprana4139@gmail.com';
 export const SUPER_ADMIN_UID = '36tauCYx6bT2NkeHjiZKjo3szu73';
+
+export function isSuperAdminUid(uid?: string | null): boolean {
+  return Boolean(uid && uid === SUPER_ADMIN_UID);
+}
 export const FIREBASE_META = {
   projectId: firebaseConfig.projectId,
   databaseId: firebaseConfig.firestoreDatabaseId,

@@ -40,11 +40,12 @@ import { StorefrontView } from './components/StorefrontView';
 import { AuthProvider, useAuth, type AuthPortalMode } from './context/AuthContext';
 import { resolveSiteSettings } from './lib/defaultSiteSettings';
 import {
-  BOOTSTRAPPED_ADMIN_EMAIL,
   db,
   handleFirestoreError,
   OperationType,
+  SUPER_ADMIN_UID,
 } from './lib/firebase';
+import { resolveDeliveryCharge } from './services/bulkService';
 import {
   INITIAL_PRODUCTS,
   INITIAL_SOCIETIES,
@@ -520,7 +521,7 @@ function HappiizBulkShell() {
       const msg = err instanceof Error ? err.message : String(err);
       console.error(`Admin listener error (${path}):`, msg);
       setAdminListenerError(
-        `Unable to load live "${path}" collection (${msg}). Verify your Admin account email is verified and Firestore rules are deployed.`
+        `Unable to load live "${path}" collection (${msg}). Verify you are signed in with the authorized Super Admin account and Firestore rules are deployed.`
       );
     };
 
@@ -538,13 +539,13 @@ function HappiizBulkShell() {
     const unsubAdminCustomers = onSnapshot(
       collection(db, 'users'),
       (snap) => {
-        // Strictly exclude any legacy admin record from customer directory
+        // Strictly exclude the Super Admin UID from customer directory
         const list = snap.docs
           .map((d) => d.data() as UserProfile)
           .filter(
             (u) =>
               u.uid !== firebaseUser.uid &&
-              u.email.toLowerCase() !== BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()
+              u.uid !== SUPER_ADMIN_UID
           )
           .sort((a, b) => {
             const ta = a.createdAt ? a.createdAt.toMillis() : 0;
@@ -644,16 +645,28 @@ function HappiizBulkShell() {
   const displayProducts = isPreviewCatalog ? FALLBACK_PRODUCTS : products;
   const displayCampaigns = useMemo(() => {
     if (isPreviewCatalog) return FALLBACK_CAMPAIGNS;
-    const activeSocietyIds = new Set(societies.map((s) => s.societyId));
+    const activeSocietyMap = new Map(societies.map((s) => [s.societyId, s]));
     const activeProductMap = new Map(products.map((p) => [p.productId, p]));
-    return campaigns.filter((c) => {
-      if (!activeSocietyIds.has(c.societyId)) return false;
-      const prod = activeProductMap.get(c.productId);
-      if (!prod) return false;
-      // Enforce strict society ownership when a product is assigned to a specific society
-      if (prod.societyId && prod.societyId !== c.societyId) return false;
-      return true;
-    });
+    return campaigns
+      .filter((c) => {
+        if (!activeSocietyMap.has(c.societyId)) return false;
+        const prod = activeProductMap.get(c.productId);
+        if (!prod) return false;
+        // Enforce strict society ownership when a product is assigned to a specific society
+        if (prod.societyId && prod.societyId !== c.societyId) return false;
+        return true;
+      })
+      .map((c) => {
+        const soc = activeSocietyMap.get(c.societyId);
+        const prod = activeProductMap.get(c.productId);
+        return {
+          ...c,
+          deliveryCharge: resolveDeliveryCharge(
+            prod?.deliveryCharge,
+            soc?.deliveryCharge
+          ),
+        };
+      });
   }, [isPreviewCatalog, societies, products, campaigns]);
 
   const effectiveSocietyId = useMemo(() => {

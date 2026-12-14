@@ -1,16 +1,21 @@
 import { useState } from 'react';
 import { Package } from 'lucide-react';
-import type { GroupOrder } from '../types/models';
+import { resolveDeliveryCharge } from '../services/bulkService';
+import type { GroupOrder, Product, Society } from '../types/models';
 import { DietaryBadge } from './DietaryBadge';
 
 interface CampaignCardProps {
   campaign: GroupOrder;
+  product?: Product | null;
+  society?: Society | null;
   isGuestView?: boolean;
   onSelect: (campaign: GroupOrder) => void;
 }
 
 export function CampaignCard({
   campaign,
+  product = null,
+  society = null,
   isGuestView = false,
   onSelect,
 }: CampaignCardProps) {
@@ -22,7 +27,9 @@ export function CampaignCard({
   );
   const savings = Math.max(0, campaign.mrp - campaign.bulkPrice);
   const discountPct = Math.round((savings / Math.max(1, campaign.mrp)) * 100);
-  const deliveryFee = Math.max(0, Number(campaign.deliveryCharge || 0));
+  const deliveryFee = product
+    ? resolveDeliveryCharge(product.deliveryCharge, society?.deliveryCharge)
+    : resolveDeliveryCharge(campaign.deliveryCharge, society?.deliveryCharge);
   const isTargetReached = campaign.status !== 'ACTIVE';
   const isNearlyFull = !isTargetReached && campaign.remainingOrders <= 5;
 

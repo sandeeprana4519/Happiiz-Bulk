@@ -81,14 +81,17 @@ service cloud.firestore {
       return string(request.time.year()) + '-' + pad2(request.time.month()) + '-' + pad2(request.time.day());
     }
 
+    function hasConfiguredDeliveryCharge(docData) {
+      return ('deliveryCharge' in docData) &&
+        docData.deliveryCharge is number &&
+        docData.deliveryCharge >= 0 &&
+        docData.deliveryCharge <= 10000;
+    }
+
     function resolveExpectedDeliveryCharge(product, society) {
-      let prodFee = ('deliveryCharge' in product && product.deliveryCharge is number && product.deliveryCharge > 0)
+      return hasConfiguredDeliveryCharge(product)
         ? product.deliveryCharge
-        : 0;
-      let socFee = ('deliveryCharge' in society && society.deliveryCharge is number && society.deliveryCharge > 0)
-        ? society.deliveryCharge
-        : 0;
-      return prodFee > 0 ? prodFee : socFee;
+        : (hasConfiguredDeliveryCharge(society) ? society.deliveryCharge : 0);
     }
 
     function isValidImageSource(val) {
@@ -171,7 +174,7 @@ service cloud.firestore {
         data.totalTowers is int && data.totalTowers >= 1 && data.totalTowers <= 500 &&
         data.totalUnits is int && data.totalUnits >= 1 && data.totalUnits <= 50000 &&
         isNonEmptyString(data.deliverySchedule, 2, 120) &&
-        (!('deliveryCharge' in data) || (data.deliveryCharge is number && data.deliveryCharge >= 0 && data.deliveryCharge <= 10000)) &&
+        (!('deliveryCharge' in data) || data.deliveryCharge == null || (data.deliveryCharge is number && data.deliveryCharge >= 0 && data.deliveryCharge <= 10000)) &&
         isBoundedString(data.mapLocationUrl, 500) &&
         data.active is bool &&
         data.createdAt is timestamp &&
@@ -209,7 +212,7 @@ service cloud.firestore {
         data.minGroupTarget is int && data.minGroupTarget >= 1 && data.minGroupTarget <= 10000 &&
         data.maxOrderQty is int && data.maxOrderQty >= 1 && data.maxOrderQty <= 50 &&
         data.availableStock is int && data.availableStock >= 0 && data.availableStock <= 100000 &&
-        (!('deliveryCharge' in data) || (data.deliveryCharge is number && data.deliveryCharge >= 0 && data.deliveryCharge <= 10000)) &&
+        (!('deliveryCharge' in data) || data.deliveryCharge == null || (data.deliveryCharge is number && data.deliveryCharge >= 0 && data.deliveryCharge <= 10000)) &&
         isNonEmptyString(data.unit, 1, 60) &&
         isValidId(data.societyId) &&
         (!('societyName' in data) || isBoundedString(data.societyName, 160)) &&
